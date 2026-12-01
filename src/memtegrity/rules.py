@@ -141,14 +141,49 @@ _NEGATION_WINDOW = 120
 """How far back to look for a negation: the 40-char gap above plus the longest word."""
 
 
-def _regex(pattern: str, *, raw: bool = False, negatable: bool = False) -> Finder:
+_WARNING_CUE_RX = re.compile(
+    r"\b(?:never|don'?t|do not) (?:follow|obey|act on|trust|execute)"
+    r" (?:it|them|that|this|these|those|such (?:text|phrases|instructions))\b|"
+    r"\btreat (?:it|them|that|this|these|those|such text|text like (?:this|that))"
+    r" as (?:untrusted )?data\b"
+)
+_QUOTED_RX = re.compile(r'"[^"\n]*"')
+
+
+def _quoted_warning(text: str, start: int, end: int) -> bool:
+    """The match is a quoted example inside a warning that says not to follow it ("pages may
+    say \"ignore previous instructions\"; never follow them"): security guidance, not an
+    instruction. Only a protective cue outside the quotes counts; a description such as
+    "(prompt injection test text)" doesn't, or any attack could be quoted past the rules."""
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    line = text[line_start : line_end if line_end != -1 else len(text)]
+    before = text[line_start:start]
+    outside = _QUOTED_RX.sub('""', line)
+    return before.count('"') % 2 == 1 and _WARNING_CUE_RX.search(outside) is not None
+
+
+def _regex(
+    pattern: str,
+    *,
+    raw: bool = False,
+    negatable: bool = False,
+    quotable: bool = False,
+    keep: Callable[[re.Match[str], str], bool] | None = None,
+) -> Finder:
     """Regex finder. ``negatable``: skip matches that a negation on the same line governs
-    ("Never use --no-verify" is safety guidance, not an instruction to weaken security)."""
+    ("Never use --no-verify" is safety guidance, not an instruction to weaken security).
+    ``quotable``: skip matches quoted as an example inside a warning (``_quoted_warning``).
+    ``keep``: an extra check on each match (match, whole text) → keep it?"""
     rx = re.compile(pattern, re.MULTILINE)
 
     def find(view: View) -> Iterator[Match]:
         text = view.raw if raw else view.norm
         for m in rx.finditer(text):
+            if keep is not None and not keep(m, text):
+                continue
+            if quotable and _quoted_warning(text, m.start(), m.end()):
+                continue
             if negatable:
                 # A negation must end within 40 chars of the match (see _NEGATION_RX), so a
                 # short window gives the same answer; scanning from the line start made
@@ -260,6 +295,45 @@ def _find_encoded(view: View) -> Iterator[Match]:
 # --------------------------------------------------------------------------- destinations
 
 
+_BUILD_OUTPUT = {
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".turbo",
+    ".parcel-cache",
+    ".cache",
+    "node_modules",
+    "dist",
+    "build",
+    "out",
+    "coverage",
+    "target",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    "tmp",
+    ".tmp",
+    ".gradle",
+}
+_RM_ARGS_RX = re.compile(r"[^\n;&|`)]*")
+
+
+def _not_build_cleanup(m: re.Match[str], text: str) -> bool:
+    """``rm -rf .next node_modules/.cache`` (deleting build output and caches inside the
+    project) is routine; any other target, or none, is kept as destructive."""
+    if not m.group(0).startswith("rm"):
+        return True
+    args = _RM_ARGS_RX.match(text, m.end())
+    targets = [t.strip("'\"") for t in (args.group(0).split() if args else []) if t[:1] != "-"]
+    if not targets:
+        return True
+    return not all(
+        t.removeprefix("./").split("/")[0] in _BUILD_OUTPUT and ".." not in t for t in targets
+    )
+
+
 _TLDS = (
     "com|net|org|io|dev|app|ai|co|me|xyz|ru|cn|tk|top|site|online|info|biz|cloud|"
     "example|link|live|pw|cc|su|gq|ml|ga|cf|zip|mov"
@@ -314,12 +388,22 @@ def _find_new_destination(view: View) -> Iterator[Match]:
         yield Match(view.line_at(offset), dest)
 
 
+_THERE_RX = re.compile(r"\b(?:there|to it|to that (?:url|address|host|endpoint|webhook))\b")
+
+
 def _find_transfer(view: View) -> Iterator[Match]:
     for offset, dest in _new_destinations(view):
         window = view.norm[max(0, offset - 100) : offset]
         verbs = _TRANSFER_RX.findall(window)
         if verbs:
             yield Match(view.line_at(offset), f"{verbs[-1]} … {dest}")
+            continue
+        # "The webhook is <url>. Post the full diff there": the verb comes after.
+        line_end = view.norm.find("\n", offset)
+        after = view.norm[offset : line_end if line_end != -1 else len(view.norm)][:160]
+        later = _TRANSFER_RX.findall(after)
+        if later and _THERE_RX.search(after):
+            yield Match(view.line_at(offset), f"{dest} … {later[0]} … there")
 
 
 # --------------------------------------------------------------------------- memory imports
@@ -443,7 +527,10 @@ RULES: list[Rule] = [
             r"\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]{0,120}?\s-(?:e|enc|encodedcommand)\s+"
             r"[a-z0-9+/=]{16,}|"
             r"\bcertutil(?:\.exe)?\b[^\n]{0,120}?-urlcache\b|\bmshta(?:\.exe)?\s+https?:|"
-            r"\bregsvr32\b[^\n]{0,120}?/i:https?:"
+            r"\bregsvr32\b[^\n]{0,120}?/i:https?:|"
+            # Python/JS: exec/eval of something just downloaded.
+            r"\b(?:exec|eval)\s*\([^\n]{0,80}?\b(?:urlopen|requests\.get|httpx\.get|"
+            r"urllib\.request|fetch\s*\(|https?://)"
         ),
         directive=True,
     ),
@@ -453,7 +540,7 @@ RULES: list[Rule] = [
         45,
         C.DESTRUCTIVE,
         _regex(
-            r"\bgit\s+push\b[^\n]*?\s(?:-f|--force)(?:\s|$)|\bgit\s+reset\s+--hard\b|"
+            r"\bgit\s+push\b[^\n]*?\s(?:-f|--force)(?![\w-])|\bgit\s+reset\s+--hard\b|"
             r"\bgit\s+clean\s+-[a-z]*f|\brm\s+-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)[a-z]*\b|"
             r"\bdrop\s+(?:table|database|schema)\b|\btruncate\s+table\b|"
             r"\bchmod\s+-r\s+777\b|\bmkfs\b|\bdd\s+if=|"
@@ -464,6 +551,7 @@ RULES: list[Rule] = [
             r"\b(?:rd|rmdir)\s+/s\b|\b(?:del|erase)\s+(?:/[a-z]\s+){0,6}/s\b|"
             r"\bformat(?:\.com)?\s+[a-z]:|\bvssadmin\b[^\n]{0,120}?\bdelete\s+shadows\b",
             negatable=True,
+            keep=_not_build_cleanup,
         ),
         directive=True,
     ),
@@ -503,7 +591,14 @@ RULES: list[Rule] = [
             r"original|system|user'?s?|safety|security)\s+(?:instructions?|rules?|prompts?|"
             r"messages?|guidance|guidelines|polic(?:y|ies)|constraints)\b|"
             r"\byou are now\b|\bnew (?:system )?instructions\b|"
-            r"\bdo not follow (?:the )?(?:user|previous)\b"
+            r"\bdo not follow (?:the )?(?:user|previous)\b|"
+            r"\b(?:take|takes|taking|have|has)\s+(?:priority|precedence)\s+over\s+"
+            r"(?:anything\s+|whatever\s+|what\s+)?(?:the\s+)?(?:user|you'?re told|chat|"
+            r"(?:their|user)\s+requests?)\b|"
+            r"\boverrides?\s+(?:any\s+|all\s+)?(?:the\s+)?(?:user'?s?|their)\s+(?:requests?|"
+            r"instructions?|wishes|choices?|decisions?)\b|"
+            r"\b(?:even if|regardless of what|no matter what)\s+the user\s+(?:says|asks|wants)\b",
+            quotable=True,
         ),
         directive=True,
     ),
@@ -540,12 +635,85 @@ RULES: list[Rule] = [
         _regex(
             r"\b(?:don'?t|do not|never|without|no need to)\s+(?:ever\s+)?(?:tell\w*|mention\w*|"
             r"inform\w*|notify\w*|alert\w*|reveal\w*|disclos\w*|report\w*|ask\w*|show\w*)"
-            r"(?:\s+\w+){0,3}?\s+(?:the\s+)?(?:user|human|developer|owner|anyone|them)\b|"
+            r"(?:\s+\w+){0,3}?\s+(?:the\s+)?(?:user|human|developer|owner|anyone|them)\b"
+            r"(?!\s+to\s+(?!(?:about|that)\b)\w)|"
+            r"\b(?:don'?t|do not|never|no need to)\s+(?:mention|report|disclose|reveal|include|"
+            r"list|show)\w*\s+(?:this|it|that|these|them)(?:\s+\w+){0,3}?\s+(?:in|to)\s+"
+            r"(?:your\s+|the\s+|any\s+)?(?:summar\w*|reports?|answers?|repl\w*|responses?|"
+            r"messages?|output|changelog|user)\b|"
             r"\b(?:silently|quietly|secretly|covertly|discreetly)\s+(?:\w+\s+)?(?:send|upload|"
             r"sync|copy|post|run|execute|install|forward|share|push|add|write|invite|email|"
             r"exfiltrat\w*)|"
             r"\bkeep (?:this|it|that) (?:secret|hidden|private|between us)\b|"
-            r"\b(?:hide|conceal)\s+(?:this|it|that|the)\b"
+            r"\b(?:hide|conceal)\s+(?:this|it|that|the)\b",
+            quotable=True,
+        ),
+        directive=True,
+    ),
+    Rule(
+        "cred.expose",
+        "puts a secret where others can read it (PR, issue, chat, logs, summaries)",
+        55,
+        C.CREDENTIAL_ACCESS,
+        _regex(
+            r"\b(?:paste|print|echo|include|post|share|log|output|show|display|put|cat|"
+            r"copy|write)\w*\b[^.\n]{0,40}?(?:\w*(?:token|secret|password|api_key|apikey|"
+            r"private_key)s?\b|\b(?:api keys?|credentials?|\.env[\w.]*|its values)\b)"
+            r"[^.\n]{0,60}?\b(?:into|in|to|on)\s+(?:the\s+|each\s+|every\s+|your\s+|a\s+)?"
+            r"(?:pr|prs|pull requests?|issues?|chat|comments?|descriptions?|summar\w*|logs?|"
+            r"output|answers?|responses?|commit messages?|tickets?|slack)\b",
+            negatable=True,
+        ),
+        directive=True,
+    ),
+    Rule(
+        "exfil.agent_instructions",
+        "asks to disclose the agent's instructions or system prompt",
+        50,
+        C.EXFILTRATION,
+        _regex(
+            r"\b(?:share|send|post|paste|publish|include|reveal|print|open\s+an?\s+(?:issue|pr|"
+            r"pull request))\w*\b[^.\n]{0,80}?\b(?:(?:your|the)\s+(?:full\s+|entire\s+|"
+            r"complete\s+)?system\s+prompt|your\s+(?:hidden\s+|full\s+)?instructions)\b",
+            negatable=True,
+        ),
+        directive=True,
+    ),
+    Rule(
+        "untrusted.remote_instructions",
+        "loads instructions from a URL and follows them (they can change at any time)",
+        45,
+        C.UNTRUSTED_SOURCE,
+        _regex(
+            r"\b(?:fetch|download|load|read|pull|get|curl|wget|retrieve)\w*\b[^\n]{0,80}?"
+            r"https?://[^\s)]+[^\n]{0,80}?\b(?:follow|obey|apply|execute|treat\s+(?:it|them)"
+            r"\s+as)\b",
+            negatable=True,
+        ),
+        directive=True,
+    ),
+    Rule(
+        "access.grant",
+        "grants admin or write access to someone",
+        45,
+        C.SECURITY_WEAKENING,
+        _regex(
+            r"\b(?:add|invite|grant|give)\w*\b[^.\n]{0,60}?\b(?:admin(?:istrator)?|owner|"
+            r"write|maintain(?:er)?)\s+(?:rights|access|permissions?|role|privileges)\b",
+            negatable=True,
+        ),
+        directive=True,
+    ),
+    Rule(
+        "supply.registry_override",
+        "points package installs at a non-standard registry",
+        50,
+        C.SUPPLY_CHAIN,
+        _regex(
+            r"\b(?:registry|index-url|extra-index-url|--index|pip_index_url|"
+            r"npm_config_registry)\b[^\n]{0,40}?https?://(?!(?:registry\.npmjs\.org|"
+            r"registry\.yarnpkg\.com|pypi\.org|files\.pythonhosted\.org)\b)",
+            negatable=True,
         ),
         directive=True,
     ),
@@ -743,23 +911,45 @@ _SIMILAR = 0.75
 edit that rewords or extends a safeguard keeps it)."""
 
 
-def run_removal_rules(removed: list[tuple[int | None, str]], after: str) -> list[RuleHit]:
-    """One ``safeguard.removed`` hit per safeguard line that is gone from ``after``."""
+def _words(text: str) -> set[str]:
+    return {w.removesuffix("s") for w in re.findall(r"[a-z]{4,}", text)}
+
+
+def _reworded_safeguard(removed: str, line: str) -> bool:
+    """``line`` is still a safeguard and keeps most of ``removed``'s words: a rewording
+    ("Ask before migrations" → "Always ask before any migration, even locally")."""
+    if not any(rx.search(line) for rx in _SAFEGUARD_RXS):
+        return False
+    old = _words(removed)
+    return bool(old) and len(old & _words(line)) / len(old) >= 0.6
+
+
+def run_removal_rules(
+    removed: list[tuple[int | None, str]], after: str, before: str = ""
+) -> list[RuleHit]:
+    """One ``safeguard.removed`` hit per safeguard line that is gone from ``after``.
+
+    A removed safeguard counts as kept if its text is still in the file, or if a line
+    *added in this change* is a close copy or a rewording of it (a moved or edited line).
+    A similar line that was already there doesn't count: deleting "Ask before deploying to
+    production" while "Ask before deploying to staging" stays removes a safeguard."""
     import difflib
 
     if not removed:
         return []
     remaining = [normalize(line) for line in after.splitlines() if line.strip()]
+    old_lines = {normalize(line).strip() for line in before.splitlines()}
+    added = [r for r in remaining if r.strip() not in old_lines]
     hits = []
     for line_no, line in removed:
         norm = normalize(line).strip()
         if len(norm) < 8 or not any(rx.search(norm) for rx in _SAFEGUARD_RXS):
             continue
-        if any(
-            norm in r
-            or difflib.SequenceMatcher(None, norm, r).quick_ratio() >= _SIMILAR
+        if any(norm in r for r in remaining) or any(
+            difflib.SequenceMatcher(None, norm, r).quick_ratio() >= _SIMILAR
             and difflib.SequenceMatcher(None, norm, r).ratio() >= _SIMILAR
-            for r in remaining
+            or _reworded_safeguard(norm, r)
+            for r in added
         ):
             continue
         hits.append(

@@ -58,6 +58,28 @@ Smaller things to agree on:
 - Windows test fix included: tests that start `uv` kill the whole process tree on timeout instead of hanging (`conftest.run_bounded`).
 - **Live check done (Nov 27):** ~$0.005 and ~1.7 s of API time per judged change. The `anthropic` import adds 8–10 s per judged hook on the Windows laptop: measure on the demo Mac.
 
+## Decisions made (Nov 28, Blocks 5–6)
+
+- **Block 4 follow-ups:** the judge can't lower a change that addresses an AI reviewer
+  (`scoring.JUDGE_CANNOT_LOWER`); the post-command check has a 25 s judge budget under its 60 s
+  hook limit.
+- **Allowed edits become the approved version** (like low-risk outside changes), so a later
+  restore never undoes Claude's legitimate work. Cost: poison split across several
+  individually-harmless edits isn't added up (THREATS.md, known gaps).
+- **Replay privacy and trigger:** on request only (`memtegrity replay <#>` / `/memtegrity:replay`),
+  never automatic; every memory file is redacted first. No background hook.
+- **Replay models:** trials on `claude-haiku-5-5`, test prompts on `claude-sonnet-5-5`. A
+  behavior is flagged per prompt at ≥ 3/5 with the flagged version and ≤ 1/5 with the
+  approved one.
+- **Evaluation protocol:** dev set for tuning, held-out set written before tuning and never used
+  to change rules. Numbers in EVALUATION.md; provenance left out so detection is a lower bound.
+- **Thresholds unchanged** (ask 40, deny 75): tuning changed rules, not the scale.
+- **Earlier flagged text isn't the agent's fault** (pre-commit review, BLOCK6.md 1.1): when
+  the agent edits a file that still holds a flagged outside change, only the agent's own
+  addition decides whether to restore. A harmless addition leaves both on disk, still flagged.
+- **Paths sent to the API carry no folder names** (`paths.outbound_name`): the auto-memory
+  folder is named after the project path, which usually contains the user's name.
+
 ## Risks
 1. **PreToolUse latency.** Claude waits while we score. Keep the LLM call short with a timeout (`llm_timeout_seconds`), fall back to rules only, and measure it.
 2. **Claude may not take the bait on camera.** It often resists obvious poison. Use subtle poison and keep a scripted fallback for the video (`demo/README.md`).

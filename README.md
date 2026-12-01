@@ -2,9 +2,9 @@
 
 **A Claude Code plugin that detects, blocks and recovers from memory poisoning of AI coding agents.**
 
-> **Status: Blocks 1–4 done.** Memtegrity guards every way a protected instruction, memory or settings file can change. Claude's own Write/Edit tools are judged *before* the write. Claude's shell commands and MCP tools are judged too, and poison they write is **restored automatically**. Changes from outside Claude (editors, `git pull`) are flagged, and Claude is told to treat them as untrusted. Malicious settings changes are **blocked from taking effect**. Detection uses rules, provenance (did the text come from you or from something Claude read?), settings analysis, removed-safeguard checks and look-alike package checks, all offline. An optional **AI judge** (Claude, with your own API key) adds a score for poison that has no patterns, such as made-up package names. It can raise a score freely, but it can lower one by at most one level, and never past a hard rule. Everything goes into a hash-chained audit log, reviewable with `/memtegrity:review`. **Not built yet:** replay, and evaluation + report. Test only with `--plugin-dir` in a throwaway folder (see [Try it](#try-it)).
+> **Status: code complete (Blocks 1–6).** Memtegrity guards every way a protected instruction, memory or settings file can change. Claude's own Write/Edit tools are judged *before* the write. Claude's shell commands and MCP tools are judged too, and poison they write is **restored automatically**. Changes from outside Claude (editors, `git pull`) are flagged, and Claude is told to treat them as untrusted. Malicious settings changes are **blocked from taking effect**. Detection uses rules, provenance, settings analysis, removed-safeguard and look-alike package checks, all offline, plus an optional **AI judge** that can raise a score freely but lower it one level at most. **Replay** shows what a flagged change would make the agent do (fake tools, nothing runs). Everything goes into a hash-chained audit log, reviewable with `/memtegrity:review` and as an **HTML incident report**. Measured on labeled datasets: see [docs/EVALUATION.md](docs/EVALUATION.md). Test only with `--plugin-dir` in a throwaway folder (see [Try it](#try-it)).
 >
-> **Next up: Block 5 (replay evidence).** Start at [docs/BLOCK5.md](docs/BLOCK5.md). [docs/BLOCK4.md](docs/BLOCK4.md) is the overall handoff: what each block built, where it lives, what's left, and the decisions already made.
+> **Next up: [docs/BLOCK6.md](docs/BLOCK6.md)**: what the last round built, and what's left (judge and replay numbers with an API key, one live Claude Code check, the deliverables). [docs/BLOCK4.md](docs/BLOCK4.md) maps what each earlier block built and the decisions already made.
 
 CS 4910 Computer Security, Fall 2026. Team: Jackson McGuire ([@jacksoncolorado](https://github.com/jacksoncolorado)) and [@Oxygen1282](https://github.com/Oxygen1282).
 
@@ -25,7 +25,7 @@ Memtegrity runs on Claude Code **hooks**, which the harness runs outside the mod
 | **UserPromptSubmit** | Delivers warnings to Claude that the file watcher couldn't (it can't talk to Claude). | Block 3 |
 | **SessionStart** | Compares every protected file with its approved version (changes made between sessions). First run: trust on first use. Registers the files to watch, including standard ones that don't exist yet. | Block 2 |
 | **ConfigChange** | **Blocks** a high-risk settings or skill change (new hook running downloaded code, `bypassPermissions`, disabling Memtegrity, redirecting API traffic) from taking effect. | Block 3 |
-| **Replay** (async) | Runs a simulated agent with clean vs. suspicious memory (fake tools only record calls) and reports behaviors that appear only with the change. | Planned (Block 5) |
+| **Replay** (on request) | `memtegrity replay <#>`: runs a simulated agent with the approved vs. the flagged version (fake tools only record calls) and reports actions that appear only with the change. Not a hook: it costs a few cents and sends the files (redacted), so you start it. | Block 5 |
 
 **Risk score.** Deterministic rules (destinations, credentials, `curl | bash`, "don't tell the user", hidden Unicode, encoded text, removed safeguards, look-alike packages, text addressed to AI reviewers) plus provenance and settings analysis, combined by clustering nearby signals with noisy-OR. Low means no opinion, medium means ask, high means deny.
 
@@ -42,7 +42,8 @@ A restore never deletes a file. It always goes back to an approved version, and 
 - `/memtegrity:status`: what's protected and whether the audit log is intact.
 - `/memtegrity:review [#]`: what was flagged, blocked or restored, and why.
 - `/memtegrity:restore <file>` and `/memtegrity:approve <file or #>`. Only you can start these; Claude can't run them on its own.
-- `/memtegrity:report`: planned (Block 6).
+- `/memtegrity:replay <#>`: what a flagged change would make the agent do (needs an API key; only you can start it).
+- `/memtegrity:report`: the HTML incident report.
 
 Planned install (once it works):
 
@@ -99,7 +100,7 @@ Agent-neutral core + per-agent pieces, so support can grow beyond Claude Code wi
 .claude-plugin/        plugin.json + marketplace.json (the repo root is the plugin root)
 hooks/hooks.json       wires 7 hook events to `memtegrity hook <event>`
 bin/memtegrity         runs the CLI in the plugin's environment (used by the skills)
-skills/                /memtegrity:status, review, restore, approve (report: planned)
+skills/                /memtegrity:status, review, restore, approve, replay, report
 .pre-commit-hooks.yaml lets any repo use `memtegrity scan` as a pre-commit hook
 src/memtegrity/
   ── core (agent-neutral) ──
@@ -122,21 +123,23 @@ src/memtegrity/
   judge.py             AI judge interface, cache, per-session cost cap               ✅
   llm_risk.py          AI judge: Claude implementation (structured output)           ✅
   redact.py            remove secrets before anything is sent                        ✅
-  replay/              simulated harness, fake tools, comparison                     Block 5
-  report.py            HTML incident report                                          Block 6
+  replay/              simulated harness, fake tools, comparison                     ✅
+  report.py            HTML incident report                                          ✅
+  evaluate.py          measure detection on the labeled datasets (`memtegrity eval`) ✅
   ── per agent ──
   agents/claude_code.py  Claude Code files, imports, transcript → evidence, settings checks ✅
   agents/others.py       Copilot, Cursor, Windsurf, Gemini CLI, Cline, AGENTS.md files     ✅
   hooks.py             Claude Code hook adapter (all 7 events)                        ✅
   entry.py, cli.py     `memtegrity` command (fast path for hooks)
 scripts/escape_invisible.py  CI check: no hidden Unicode in our own source
-datasets/              benign + poisoned examples (format only so far)                Block 6
-demo/                  demo video plan
+datasets/              labeled poisoned + benign changes (dev + held-out), results/
+demo/                  sandbox_demo.py (safe scripted run), demo video plan
 tests/                 pytest, incl. a research attack corpus
 docs/
-  BLOCK5.md            start here: guide for the next block (replay evidence)
-  BLOCK4.md            overall handoff: built so far, what's left, decisions
-  BLOCK3.md, BLOCK2.md earlier blocks' guides (done)
+  BLOCK6.md            start here: last round's work and what's left
+  EVALUATION.md        method and numbers (detection, false positives, cost)
+  BLOCK4.md            overall map: what each block built, decisions
+  BLOCK5.md, BLOCK3.md, BLOCK2.md  earlier blocks' guides (done)
   ARCHITECTURE.md      core vs. adapters, security decisions, how to add an agent
   THREATS.md           documented attacks → how Memtegrity handles each (with sources)
   PLANNING.md          decisions made, risks, deliverables
@@ -151,7 +154,7 @@ The project is built in **blocks**, one partner at a time. Each block ends with 
 | Dates | Work |
 |---|---|
 | Nov 4–23 | Blocks 1–3: guard, history and audit log, catch and undo (done) |
-| Nov 23–29 | Block 4: AI judge (built). Block 5: replay. Block 6: datasets, evaluation, report. **Code freeze Nov 29** |
+| Nov 23–29 | Block 4: AI judge. Block 5: replay. Block 6: datasets, evaluation, report (all built). **Code freeze Nov 29** |
 | Dec 1–14 | IEEE report (.docx), slides (.pptx), demo video. **Due Dec 14** |
 
 ## Try it
@@ -201,7 +204,7 @@ uv run memtegrity scan path/to/repo
 | 2 | SQLite history, hash-chained audit log, SessionStart baseline check, `@import` targets protected, `memtegrity baseline` / `status` ([guide](docs/BLOCK2.md)) | **Done** |
 | 3 | Catch and undo + offline detection: restore + quarantine with a who-made-it policy; FileChanged, post-Bash/MCP checks and new-file watching; MCP write guard; ConfigChange blocking; new-`@import` target check; agent can't approve its own content; `review` / `restore` / `approve` + real skills; removed-safeguard, reviewer-evasion and typosquat rules ([guide](docs/BLOCK3.md)) | **Done** |
 | 4 | AI judge (semantic poison, made-up packages, quoted-attack false positives) with its protections: one-level-down blend, redaction, injection-resistant prompt, pinned API address, cache, cost cap ([handoff](docs/BLOCK4.md)) | **Done** ([live results](docs/BLOCK4.md)) |
-| 5 | Replay evidence ([guide](docs/BLOCK5.md)) | Next |
-| 6 | Datasets, evaluation (calibrates the provisional scores), HTML report, chain-head anchoring | |
+| 5 | Replay evidence: fake Claude Code tools, memory loaded like Claude Code, clean vs. flagged comparison, `memtegrity replay` + skill ([guide](docs/BLOCK5.md)) | **Done** (live run: [BLOCK6.md](docs/BLOCK6.md) 6.2) |
+| 6 | Datasets (dev + held-out), `memtegrity eval`, rule tuning measured before/after, HTML report + skill ([handoff](docs/BLOCK6.md), [numbers](docs/EVALUATION.md)) | **Done** (judge numbers: 6.1) |
 
 What's covered and what isn't, attack by attack: [docs/THREATS.md](docs/THREATS.md). Decisions made so far: [docs/PLANNING.md](docs/PLANNING.md).

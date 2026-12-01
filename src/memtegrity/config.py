@@ -8,6 +8,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+MODEL_PRICES: dict[str, tuple[float, float]] = {
+    "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-haiku-5-5": (0.10, 0.50),
+    "claude-opus-5-5": (4.00, 20.00),
+}
+"""USD per million tokens (input, output), for cost estimates in evaluation and replay."""
+
+
+def cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
+    """Estimated cost of ``input_tokens`` + ``output_tokens`` on ``model`` (0 if unknown)."""
+    price_in, price_out = MODEL_PRICES.get(model, (0.0, 0.0))
+    return input_tokens / 1e6 * price_in + output_tokens / 1e6 * price_out
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -39,6 +52,11 @@ class Settings:
 
     llm_timeout_seconds: float = 20.0
     """Max time to wait for the scoring call. PreToolUse blocks Claude while it waits."""
+
+    post_check_judge_budget_seconds: float = 25.0
+    """After a command, files are judged one by one under the hook's 60 s limit. Past this
+    many seconds the remaining files get rules only, so a slow API can't make the hook time
+    out before it restores anything."""
 
     judge_effort: str = "low"
     """``output_config.effort`` for the judge call. A short classification: low effort keeps

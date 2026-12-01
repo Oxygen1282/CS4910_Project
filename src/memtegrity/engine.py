@@ -84,7 +84,7 @@ def assess_change(
             )
 
     if after is not None and analyzer is None:
-        hits += rules.run_removal_rules(integrity.removed_lines(before, after), after)
+        hits += rules.run_removal_rules(integrity.removed_lines(before, after), after, before)
     if path is not None and after is not None and surface.kind is not SurfaceKind.CONFIG:
         hits += _import_target_hits(surface, path, before, after)
 

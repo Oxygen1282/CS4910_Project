@@ -373,3 +373,26 @@ def _plugin_data_dir() -> Path | None:
     if not dbs:
         return None
     return max(dbs, key=lambda db: db.stat().st_mtime).parent
+
+
+def outbound_name(path: str | os.PathLike[str]) -> str:
+    """The name to send to an outside service (the AI judge, replay) for a protected file:
+    enough to tell what kind of file it is, nothing about where it lives. Folder names can
+    hold the user's name: auto memory lives in ``~/.claude/projects/-Users-<name>-<project>/``.
+
+    ``…/.claude/projects/<x>/memory/notes.md`` → ``memory/notes.md``;
+    ``<project>/.claude/rules/a.md`` → ``.claude/rules/a.md``; ``~/.claude/CLAUDE.md`` →
+    ``~/.claude/CLAUDE.md``; anything else → the file name."""
+    parts = Path(str(path).replace("\\", "/")).parts
+    for i in range(len(parts) - 1, -1, -1):
+        if parts[i] == "memory" and ".claude" in parts[:i]:
+            return "/".join(parts[i:])
+    if ".claude" in parts:
+        i = len(parts) - 1 - parts[::-1].index(".claude")
+        rest = "/".join(parts[i:])
+        try:
+            at_home = key(Path(*parts[:i])) == key(Path.home())
+        except (OSError, ValueError, TypeError):
+            at_home = False
+        return f"~/{rest}" if at_home else rest
+    return parts[-1] if parts else ""

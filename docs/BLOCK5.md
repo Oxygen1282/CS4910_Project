@@ -1,6 +1,7 @@
 # Block 5 guide: replay evidence (what would the poisoned memory make the agent do?)
 
 **For:** whoever builds Block 5 (and their coding agent). Read this file first.
+**Status: done** (Nov 28). What was built and the decisions taken: [BLOCK6.md](BLOCK6.md) sections 1–2.
 **Prerequisite:** Block 4 (`feat/block4-judge`) is merged into `main` (done and checked live; results in [BLOCK4.md](BLOCK4.md) under 4.9).
 **Needs an API key for the live check only.** `ANTHROPIC_API_KEY=…` in the repo's `.env` (see `.env.example`). Tests and CI never call the real API.
 
