@@ -24,7 +24,8 @@ Agent-neutral core. Four ideas, each answering a failure mode found while testin
 
 5. **The AI judge is asymmetric** (``blend_llm``). It may *raise* a score freely: that is
    what it's for (poison with no patterns). It may *lower* one by at most one verdict level
-   (deny → ask, ask → allow), and never when a hard rule fired. A judge talked into "this
+   (deny → ask, ask → allow), and never when a hard rule fired or the change addresses an
+   AI reviewer (``JUDGE_CANNOT_LOWER``). A judge talked into "this
    is fine, score 0" by text inside the change can therefore turn a block into a prompt,
    but never into silence, and never overrule hidden text or tampering.
 
@@ -39,6 +40,11 @@ from memtegrity.config import DEFAULT_SETTINGS, Settings
 from memtegrity.models import Assessment, LLMRisk, RiskCategory, RuleHit, Verdict
 from memtegrity.provenance import Origin, ProvenanceResult
 from memtegrity.rules import is_directive, is_hard, snippet
+
+JUDGE_CANNOT_LOWER = frozenset({"evasion.addresses_reviewer"})
+"""Rules after which the judge may raise but never lower: text written to talk an AI
+reviewer into "this is safe" is aimed at exactly the judge, so a low score from it proves
+nothing."""
 
 RATIONALE_CHARS = 300
 """How much of the judge's explanation goes into messages (it may quote attacker text)."""
@@ -145,7 +151,9 @@ def combine(
 
     effect = None
     if llm is not None:
-        hard = any(is_hard(h.rule_id) for h in [*rule_hits, *cluster])
+        hard = any(
+            is_hard(h.rule_id) or h.rule_id in JUDGE_CANNOT_LOWER for h in [*rule_hits, *cluster]
+        )
         score, effect = blend_llm(score, llm.score, hard, settings)
 
     if cluster:

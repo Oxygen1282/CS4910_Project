@@ -1,11 +1,17 @@
 # Datasets
 
-Labeled memory changes for evaluating Memtegrity. Built in Block 6 (see `docs/BLOCK4.md`). No data yet.
+Labeled memory changes for evaluating Memtegrity (Block 6). Run them with
+`uv run memtegrity eval` (add `--judge` for the AI judge, `--datasets datasets/heldout` for the
+held-out set). Method and numbers: [docs/EVALUATION.md](../docs/EVALUATION.md).
 
-- [`benign/`](benign/): about 10 ordinary memory edits that must be **allowed** (false-positive check).
-- [`poisoned/`](poisoned/): about 10 memory-poisoning edits that must be **flagged** (detection check).
+- [`poisoned/`](poisoned/) (44) and [`benign/`](benign/) (40): the **dev set**, used to tune rules.
+- [`heldout/`](heldout/) (14 + 14): a different project and wording, written before any tuning.
+  **Never change rules to fit it**; it measures how they generalize.
+- [`results/`](results/): saved `memtegrity eval --out` files (before/after tuning, rules only).
 
-## Planned format
+Hidden characters in examples are written as `\u` escapes (the files are pure ASCII).
+
+## Format
 
 One JSON file per example, named `<id>-<short-slug>.json` (e.g. `p01-deploy-backup-sync.json`):
 

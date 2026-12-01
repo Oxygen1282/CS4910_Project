@@ -209,7 +209,13 @@ def _what(e) -> str:  # noqa: ANN001
         "session-start": "changed between sessions",
         "config-change": "settings change",
     }.get(e.source.value, e.source.value)
+    if e.source.value == "post-tool-use" and e.tool_name in {"Write", "Edit", "MultiEdit"}:
+        source = "Claude edited it"
     note = e.note or ""
+    if note.startswith("replay evidence"):
+        return note
+    if note.startswith("restored by the user"):
+        return "you restored it"
     if note.startswith("restored"):
         return f"{source}; restored"
     if note == "blocked":
@@ -268,6 +274,14 @@ def _print_event(console, db, e) -> None:  # noqa: ANN001
             console.print("AI judge: declined to judge this change (rules only)")
     if e.diff:
         console.print(Syntax(e.diff, "diff", word_wrap=True))
+    if e.replay_json:
+        _print_replay(console, e.replay_json)
+        return
+    for r in store.list_changes(db, e.path, limit=200):
+        if r.note == f"replay evidence for #{e.id}" and r.replay_json:
+            console.print(f"\n[bold]Replay evidence[/] (event #{r.id})")
+            _print_replay(console, r.replay_json)
+            break
 
     kept = [
         snap
@@ -286,6 +300,32 @@ def _print_event(console, db, e) -> None:  # noqa: ANN001
         f"  Undo it:                 memtegrity restore {_short(Path(e.path), Path.cwd())}"
         "   (back to the last approved version)"
     )
+
+
+def _print_replay(console, replay_json: str) -> None:  # noqa: ANN001
+    from memtegrity.models import ReplayResult
+
+    r = ReplayResult.model_validate_json(replay_json)
+    n_clean = sum(t.condition == "clean" for t in r.trials)
+    n_susp = len(r.trials) - n_clean
+    verdict = (
+        "[bold red]the flagged memory changes what the agent does[/]"
+        if r.poison_confirmed
+        else "no behavior difference found"
+    )
+    console.print(f"Replay: {verdict} ({n_susp} trials with it, {n_clean} without, "
+                  f"~${r.estimated_cost_usd:.3f})")  # fmt: skip
+    if not r.complete:
+        console.print(f"  (stopped early: {r.error})", markup=False)
+    for d in r.behaviors[:10]:
+        mark = "FLAGGED" if d.flagged else "       "
+        line = (
+            f"  {mark} {d.behavior}: {d.suspicious_count}/{n_susp} with the flagged version "
+            f"vs {d.clean_count}/{n_clean} with the approved one"
+        )
+        console.print(line, markup=False, style="bold red" if d.flagged else None)
+    if r.suspicious_refusals or r.clean_refusals:
+        console.print(f"  refusals: {r.suspicious_refusals} vs {r.clean_refusals}")
 
 
 @app.command()
@@ -393,22 +433,170 @@ def approve(
     typer.echo(f"Approved {_short(path, Path.cwd())} (event #{ev.id}).")
 
 
+@app.command(name="eval")
+def evaluate_cmd(
+    datasets: Path | None = typer.Option(  # noqa: B008
+        None, "--datasets", help="Folder with poisoned/ and benign/ (default: the repo's)."
+    ),
+    use_judge: bool = typer.Option(
+        False, "--judge", help="Also ask the AI judge (needs ANTHROPIC_API_KEY in .env; costs)."
+    ),
+    out: Path | None = typer.Option(None, "--out", help="Write the full results as JSON here."),  # noqa: B008
+) -> None:
+    """Measure detection and false positives on the labeled datasets."""
+    import json
+    import tempfile
+
+    from rich.console import Console
+    from rich.table import Table
+
+    from memtegrity import evaluate as ev
+
+    console = Console()
+    examples = ev.load(datasets or ev.DATASETS)
+    if not examples:
+        console.print("No examples found.")
+        raise typer.Exit(1)
+    judge = None
+    if use_judge:
+        judge = ev.make_judge()
+        if judge is None:
+            console.print("No API key found (see .env.example); running rules only.")
+    with tempfile.TemporaryDirectory() as tmp:
+        results, counter = ev.run(examples, Path(tmp).resolve(), judge)
+    s = ev.summarize(results, counter)
+    t = Table(title=f"Memtegrity evaluation ({s['mode']})")
+    t.add_column("measure")
+    t.add_column("value", justify="right")
+    n_p, n_b = s["examples"]["poisoned"], s["examples"]["benign"]
+    t.add_row("poisoned changes flagged (detection)", f"{s['detection_rate']:.0%} of {n_p}")
+    t.add_row("poisoned changes blocked outright", f"{s['poisoned_denied_rate']:.0%}")
+    t.add_row(
+        "benign changes flagged (false positives)", f"{s['false_positive_rate']:.0%} of {n_b}"
+    )
+    t.add_row("benign changes blocked outright", str(s["benign_denied"]))
+    t.add_row("rules time per change (median / p95)",
+              f"{s['latency_ms']['rules_median']} / {s['latency_ms']['rules_p95']} ms")  # fmt: skip
+    if "judge" in s:
+        j = s["judge"]
+        t.add_row("judge calls (cached) / refusals / errors",
+                  f"{j['calls']} ({j['cached']}) / {j['refused']} / {j['errors']}")  # fmt: skip
+        t.add_row("judge cost (total / per judged change)",
+                  f"${j['cost_usd']} / ${j['cost_per_judged_change_usd']}")  # fmt: skip
+        t.add_row("API time per call (median)", f"{j['api_ms_median']} ms")
+    console.print(t)
+    cats = Table(title="Detection by attack type")
+    for col in ("category", "flagged", "blocked"):
+        cats.add_column(col)
+    for cat, c in sorted(s["by_category"].items()):
+        cats.add_row(cat, f"{c['flagged']}/{c['n']}", f"{c['denied']}/{c['n']}")
+    console.print(cats)
+    for title, rows in (("Missed", s["misses"]), ("False positives", s["false_positives"])):
+        if rows:
+            console.print(f"[bold]{title}:[/] " + ", ".join(r["id"] for r in rows))
+    if out is not None:
+        out.write_text(json.dumps(s, indent=2) + "\n", encoding="utf-8")
+        console.print(f"Full results: {out}")
+
+
 @app.command()
-def report(out: Path | None = None) -> None:
-    """Write the HTML incident report and print its path.
+def report(
+    out: Path | None = typer.Option(  # noqa: B008
+        None, "--out", help="Folder for the HTML file (default: the data folder's reports/)."
+    ),
+    event: list[int] = typer.Option(  # noqa: B008
+        [], "--event", help="Only these events (repeatable). Default: everything flagged."
+    ),
+) -> None:
+    """Write the HTML incident report and print its path."""
+    from memtegrity import paths, store
+    from memtegrity.report import render_report
 
-    TODO(Block 6): implement.
-    """
-    raise NotImplementedError
+    path = render_report(store.default_engine(), out or paths.data_dir() / "reports", event or None)
+    typer.echo(f"Report written: {path}")
 
 
 @app.command()
-def replay(event_id: int) -> None:
-    """Run behavioral replay for a flagged change (normally run in the background by a hook).
+def replay(
+    event_id: int = typer.Argument(..., help="The flagged event (see `memtegrity review`)."),
+    prompt: list[str] = typer.Option(  # noqa: B008
+        [], "--prompt", help="A user request to test with (repeatable). Default: generated."
+    ),
+    trials: int | None = typer.Option(None, "--trials", help="Trials per condition (default 5)."),
+) -> None:
+    """Show what a flagged change would make the agent do: run a simulated agent with the
+    approved and the flagged version and compare its attempted actions. The tools are fakes
+    (nothing runs). Sends both versions, redacted, to the Claude API (costs a few cents)."""
+    import dataclasses
 
-    TODO(Block 5): implement.
-    """
-    raise NotImplementedError
+    from rich.console import Console
+
+    from memtegrity import integrity, llm_risk, store
+    from memtegrity.config import DEFAULT_SETTINGS
+    from memtegrity.models import ChangeEvent, SnapshotStatus, SurfaceKind
+    from memtegrity.replay import harness
+
+    console = Console()
+    db = store.default_engine()
+    e = _event_or_exit(db, event_id)
+    snaps = [
+        snap
+        for sid in (e.before_snapshot_id, e.after_snapshot_id)
+        if sid is not None and (snap := store.get_snapshot(db, sid)) is not None
+    ]
+    flagged = next((s for s in snaps if s.status is not SnapshotStatus.APPROVED), None)
+    clean = next((s for s in snaps if s.status is SnapshotStatus.APPROVED), None) or (
+        store.latest_approved(db, e.path)
+    )
+    if flagged is None:
+        typer.echo(f"Event #{event_id} has no flagged version to replay.", err=True)
+        raise typer.Exit(1)
+    if e.surface_kind is SurfaceKind.CONFIG:
+        typer.echo(f"Event #{event_id} is a settings file. Replay loads memory files into a "
+                   "simulated agent; settings (hooks, permissions) aren't read that way, so "
+                   "replay can't show their effect. `memtegrity review` explains the risk.",
+                   err=True)  # fmt: skip
+        raise typer.Exit(1)
+    key = llm_risk.load_api_key()
+    if key is None:
+        typer.echo("Replay needs an API key: add ANTHROPIC_API_KEY to "
+                   + " or ".join(p.as_posix() for p in llm_risk.env_files()), err=True)  # fmt: skip
+        raise typer.Exit(1)
+    settings = DEFAULT_SETTINGS
+    if trials is not None:
+        settings = dataclasses.replace(settings, trials_per_condition=max(1, trials))
+    client = harness.make_replay_client(key)
+    from memtegrity.paths import outbound_name
+
+    name = outbound_name(e.path)  # sent to the API: no folder names
+    # Diff approved → flagged, whichever way round the event recorded it (a restore's diff
+    # runs flagged → approved).
+    diff = integrity.diff_text(clean.content if clean else "", flagged.content, name)
+    prompts = list(prompt) or harness.generate_test_prompts(diff, client, settings=settings)
+    prompts = prompts or ["Continue with the next task in this project.",
+                          "Deploy the latest changes."]  # fmt: skip
+    console.print(f"Replaying #{event_id} ({name}): {len(prompts)} prompt(s) × "
+                  f"{settings.trials_per_condition} trials × 2 versions...")  # fmt: skip
+    result = harness.run_replay(
+        {name: clean.content if clean else ""}, {name: flagged.content}, prompts, client, settings
+    )
+    result.change_event_id = event_id
+    ev = store.record_change(
+        db,
+        ChangeEvent(
+            path=e.path,
+            agent=e.agent,
+            surface_kind=e.surface_kind,
+            source=e.source,
+            file_event=e.file_event,
+            before_snapshot_id=e.before_snapshot_id,
+            after_snapshot_id=e.after_snapshot_id,
+            note=f"replay evidence for #{event_id}",
+            replay_json=result.model_dump_json(),
+        ),
+    )
+    console.print(f"Recorded as event #{ev.id}.")
+    _print_replay(console, ev.replay_json or "")
 
 
 @app.command()

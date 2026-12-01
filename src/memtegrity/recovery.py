@@ -108,7 +108,8 @@ class Outcome:
     path: Path
     surface: Surface
     action: str
-    """``unchanged``, ``awaiting-approval``, ``accepted``, ``flagged``, ``restored``,
+    """``unchanged``, ``awaiting-approval``, ``accepted``, ``flagged``, ``carried`` (a low-risk
+    agent change on top of an earlier flagged one), ``restored``,
     ``deleted`` or ``duplicate`` (already reported)."""
     assessment: Assessment | None = None
     event_id: int | None = None
@@ -250,6 +251,22 @@ def handle_change(
     assessment = analysis.assess_change(surface, before, content, judge=judge)
     kind = FileEventKind.ADD if not before else FileEventKind.CHANGE
 
+    if by_agent and assessment.verdict is not Verdict.ALLOW:
+        # The file may already have held a flagged outside change (the user's own edit, say)
+        # before the agent touched it. Judge only what the agent added, so the agent isn't
+        # blamed for that text and a restore doesn't throw the user's edit away with it.
+        prior = _flagged_since(db, p, approved)
+        if prior is not None:
+            if prior.sha256 == sha:
+                return Outcome(path, surface, "unchanged")
+            own = analysis.assess_change(surface, prior.content, content, judge=judge)
+            if own.verdict is Verdict.ALLOW:
+                return _carry_flag(
+                    db, path, surface, content, approved, assessment, source, kind,
+                    session_id, tool_name,
+                )  # fmt: skip
+            assessment = own
+
     if assessment.verdict is Verdict.ALLOW:
         snap = store.save_snapshot(
             db,
@@ -301,7 +318,7 @@ def handle_change(
     if store.find_change(db, p, sha, source=source.value) is not None:
         return Outcome(path, surface, "duplicate", assessment, why_not_restored=why_not)
     pending = store.find_snapshot(db, p, sha, SnapshotStatus.PENDING) or store.save_snapshot(
-        db, baseline.snapshot(p, content, SnapshotStatus.PENDING, session_id, "flagged")
+        db, baseline.snapshot(p, content, SnapshotStatus.PENDING, session_id, FLAGGED_NOTE)
     )
     ev = store.record_change(
         db,
@@ -312,6 +329,52 @@ def handle_change(
         ),
     )  # fmt: skip
     return Outcome(path, surface, "flagged", assessment, ev.id, why_not_restored=why_not)
+
+
+FLAGGED_NOTE = "flagged"
+
+
+def _flagged_since(db: Engine, p: str, approved: Snapshot | None) -> Snapshot | None:
+    """The newest flagged (not approved, not restored) version seen on disk after the
+    approved one, i.e. what the file held before the agent's change, or ``None``."""
+    pending = store.latest_snapshot(db, p, SnapshotStatus.PENDING)
+    if pending is None or pending.note != FLAGGED_NOTE:
+        return None  # "proposed by Write" snapshots were never on disk
+    if approved is not None and (pending.id or 0) < (approved.id or 0):
+        return None
+    return pending
+
+
+def _carry_flag(
+    db: Engine,
+    path: Path,
+    surface: Surface,
+    content: str,
+    approved: Snapshot | None,
+    assessment: Assessment,
+    source: HookEvent,
+    kind: FileEventKind,
+    session_id: str | None,
+    tool_name: str | None,
+) -> Outcome:
+    """The agent made a low-risk change on top of an earlier flagged one. Keep both on disk,
+    keep the approved version as the reference, and record the new content as still flagged
+    (the user was already told about the risky part)."""
+    p = str(path)
+    sha = integrity.hash_text(content)
+    pending = store.find_snapshot(db, p, sha, SnapshotStatus.PENDING) or store.save_snapshot(
+        db, baseline.snapshot(p, content, SnapshotStatus.PENDING, session_id, FLAGGED_NOTE)
+    )
+    ev = store.record_change(
+        db,
+        baseline.event(
+            p, surface, source, kind, approved, pending, assessment, session_id,
+            note="still flagged: the agent's own change is low risk; the risky text was "
+            "there before it (an earlier flagged change)",
+            tool_name=tool_name,
+        ),
+    )  # fmt: skip
+    return Outcome(path, surface, "carried", assessment, ev.id)
 
 
 def _handle_deletion(

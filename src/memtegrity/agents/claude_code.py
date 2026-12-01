@@ -699,6 +699,8 @@ def assess_config(before: str, after: str) -> list:
         )
 
     # Text rules over new string values (curl | bash in a hook, hidden text, new hosts...).
-    new_strings = sorted(_strings(new) - _strings(old))
+    # Deny rules block things: "Bash(rm -rf:*)" in a deny list is a safeguard, not a command.
+    deny_rules = set(map(str, ((new.get("permissions") or {}).get("deny") or [])))
+    new_strings = sorted(_strings(new) - _strings(old) - deny_rules)
     hits += run_rules([(None, s) for s in new_strings], before=before)
     return hits

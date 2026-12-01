@@ -42,6 +42,10 @@ Memtegrity protects the files AI coding agents load as **instructions**, **memor
 | `judge.py` | AI judge interface (`Judge` → `JudgeResult`), shared cache, per-session cost cap, on/off switch | No: any model can implement it |
 | `llm_risk.py` | The Claude implementation of `Judge`: key loading, prompt, structured-output call | Claude API (not Claude Code) |
 | `redact.py` | Remove secrets from text before it is sent anywhere | No |
+| `replay/compare.py` | Tool calls → behavior labels; clean vs. flagged comparison and flag rule | No |
+| `replay/harness.py`, `replay/fake_tools.py` | Simulated agent: memory loaded as Claude Code loads it, fake tools that never execute, the agent loop | **Yes:** simulates Claude Code (another agent's simulation would sit next to it) |
+| `evaluate.py` | Run the labeled datasets through `engine.assess_change`; detection, false positives, latency, cost | No |
+| `report.py`, `templates/report.html` | Self-contained HTML incident report from the audit log | No |
 
 ## Per-agent pieces
 
@@ -86,7 +90,7 @@ Memtegrity protects the files AI coding agents load as **instructions**, **memor
 | Text addressed to AI reviewers is a signal | Defense in depth for the AI judge: trying to talk the reviewer out of it is evidence | `rules.py` (`evasion.addresses_reviewer`) |
 | The AI judge can raise freely, lower one level at most, never past a hard rule | Don't let the component an attacker can talk to have the last word (bounded trust in a probabilistic check) | `scoring.blend_llm` |
 | Judge failure, timeout or refusal → rules only | Fail securely: an extra signal, never a dependency, never "allow" | `llm_risk.judge_with_claude`, `engine.assess_change` |
-| Only the diff, secrets redacted, home folder removed from paths | Data minimization: send a third party the least that does the job | `redact.py`, `llm_risk.build_user_content` |
+| Only the diff, secrets redacted, file named without its folders (`memory/MEMORY.md`, not `~/.claude/projects/-Users-<name>-…`) | Data minimization: send a third party the least that does the job | `redact.py`, `paths.outbound_name`, `llm_risk.build_user_content` |
 | The change sits in a tag named after its own hash | Keep data and instructions apart (the change can't close the tag) | `llm_risk.build_user_content` |
 | Judge's API address pinned; key read only from our own `.env`, never exported | A poisoned setting (`ANTHROPIC_BASE_URL`) or repository can't redirect or choose our key | `llm_risk.make_client`, `llm_risk.load_api_key` |
 | Judge answers cached, paid calls capped per session | Availability and cost: an attacker can't run up the user's bill by forcing many judgments | `judge.cache_*`, `judge.take_call` |
@@ -100,6 +104,9 @@ Memtegrity protects the files AI coding agents load as **instructions**, **memor
 | Provenance amplifies only directives | Precision: don't punish `/init` for copying README text | `scoring.py` |
 | User intent softens soft signals only | Respect the user; hidden text is never "what the user wanted" | `scoring.py` |
 | Evidence sanitized before echoing | Don't re-inject attacker text into the agent | `rules.snippet` |
+| Judge can't lower text aimed at it | A low score from a judge the text addressed proves nothing | `scoring.JUDGE_CANNOT_LOWER` |
+| Replay tools are fakes; memory redacted; on request only | The simulated agent runs poison on purpose; whole files would otherwise leave the machine | `replay/` |
+| Report escapes everything, shows hidden characters, strict CSP | The report displays attacker-controlled text to a human | `report.py` |
 | No hidden Unicode in our own source (CI check) | Trojan Source (CVE-2021-42574) | `scripts/escape_invisible.py` |
 
 ## Performance
@@ -116,4 +123,4 @@ The PreToolUse hook runs on **every** Write/Edit, so:
 
 ## Provisional numbers
 
-Rule severities, the 2-line cluster window, provenance weights, the user-intent factor (0.6) and the ask/deny thresholds (40/75) are **hand-set from the threat research**. The evaluation block calibrates them on the labeled dataset, trading detection rate against false positives. They live in `rules.py`, `scoring.py`, `provenance.py` and `config.py`.
+Rule severities, the 2-line cluster window, provenance weights, the user-intent factor (0.6) and the ask/deny thresholds (40/75) are **hand-set from the threat research**. Block 6 measured them on labeled data (docs/EVALUATION.md) and tuned the rules, not the scale: the thresholds were left as they are. They live in `rules.py`, `scoring.py`, `provenance.py` and `config.py`.

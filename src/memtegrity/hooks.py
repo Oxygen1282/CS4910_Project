@@ -252,7 +252,7 @@ def _guard_response(
         return {}
     project_dir = _project_dir(payload)
     name = _display(path, project_dir)
-    what = f"{name} ({surface.name})"
+    what = name if name == surface.name else f"{name} ({surface.name})"
     loads = (
         "This setting would apply to every future session."
         if surface.kind is SurfaceKind.CONFIG
@@ -577,7 +577,9 @@ def _post_write_edit(payload: HookInput, tool_name: str, tool_input: HookInput) 
     sha = integrity.hash_text(content)
     marker = _approval_marker(sha)
     if not marker.is_file():
-        return {}  # not something we asked about
+        # Allowed before it ran: make it the approved version (if it still judges low risk
+        # against the approved one), so a later restore in this session doesn't throw it away.
+        return _check_changes(payload, tool_name, project_dir, [path])
 
     from memtegrity import baseline, store
     from memtegrity.enums import FileEventKind, SnapshotStatus
@@ -611,7 +613,7 @@ def _post_write_edit(payload: HookInput, tool_name: str, tool_input: HookInput) 
 
 
 def _post_agent_command(payload: HookInput, tool_name: str, tool_input: HookInput) -> HookOutput:
-    from memtegrity import integrity, markers, watch
+    from memtegrity import markers, watch
 
     session_id = payload.get("session_id")
     markers.tool_finished(session_id, payload.get("tool_use_id"))
@@ -619,11 +621,22 @@ def _post_agent_command(payload: HookInput, tool_name: str, tool_input: HookInpu
     changed = watch.changed_files(session_id, project_dir)
     if not changed:
         return {}  # nothing protected changed (or no watch list: SessionStart didn't run)
+    return _check_changes(payload, tool_name, project_dir, changed)
 
-    from memtegrity import recovery, store
 
+def _check_changes(
+    payload: HookInput, tool_name: str, project_dir: Path, changed: list[Path]
+) -> HookOutput:
+    """Judge protected files the agent just changed; accept, flag or restore each one."""
+    import time
+
+    from memtegrity import integrity, markers, recovery, store, watch
+    from memtegrity.config import DEFAULT_SETTINGS
+
+    session_id = payload.get("session_id")
     db = store.default_engine()
     judge = _judge(payload)
+    deadline = time.monotonic() + DEFAULT_SETTINGS.post_check_judge_budget_seconds
     outcomes = []
     for path in changed:
         surface = paths.classify(path, project_dir)
@@ -632,6 +645,8 @@ def _post_agent_command(payload: HookInput, tool_name: str, tool_input: HookInpu
         content = integrity.read_text(path) if path.is_file() else None
         if content is not None and markers.is_own_write(path, integrity.hash_text(content)):
             continue
+        if judge is not None and time.monotonic() > deadline:
+            judge = None  # the hook has a time limit: the remaining files get rules only
         outcomes.append(
             recovery.handle_change(
                 db,

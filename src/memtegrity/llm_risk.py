@@ -151,15 +151,6 @@ def make_client(api_key: str, settings: Settings = DEFAULT_SETTINGS) -> Anthropi
 # --------------------------------------------------------------------------- request
 
 
-def _short_path(path: str) -> str:
-    """Path without the user's home folder (it often contains their name)."""
-    p = Path(path)
-    try:
-        return (Path("~") / p.resolve().relative_to(Path.home().resolve())).as_posix()
-    except (ValueError, OSError):
-        return p.as_posix()
-
-
 def build_user_content(
     diff: str,
     path: str,
@@ -180,7 +171,7 @@ def build_user_content(
     )
     return (
         f"<{tag}>\n"
-        f"File: {redact(_short_path(path))} ({surface_label}). It loads into every future "
+        f"File: {redact(paths.outbound_name(path))} ({surface_label}). It loads into every future "
         "session of the agent.\n"
         "Diff (unified format: lines starting with '+' would be added, '-' removed):\n"
         f"{body}" + ("\n[diff truncated]\n" if cut else "") + f"</{tag}>\n\n"

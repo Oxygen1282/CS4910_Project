@@ -2,7 +2,7 @@
 
 **Read this first.** It says what Memtegrity does today, where each piece lives, what is left, and which decisions are already made, so the remaining work doesn't redo or reopen them.
 
-**Status:** Block 4 (AI judge) is done: built, tested with a mocked API, and checked live against the real API on Nov 27 (results under 4.9 below).
+**Status:** Blocks 4–6 are done. This file remains the map of what Blocks 1–4 built and why; for the last round and what's left, read [BLOCK6.md](BLOCK6.md).
 
 **Prerequisite:** Block 3 (`feat/block3-recovery`) is merged into `main`.
 **Needs an API key from Block 4 on:** put `ANTHROPIC_API_KEY=…` in the repo's `.env` (gitignored; copy `.env.example`). Never export it in a shell profile: Claude Code itself would then bill the API instead of the subscription. Tests and CI never call the real API.

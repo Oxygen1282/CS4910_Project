@@ -214,5 +214,9 @@ class ReplayResult(_Model):
     """True if at least one behavior was flagged."""
     estimated_cost_usd: float = 0.0
     """Estimated API cost of this replay, from token counts and model prices."""
+    complete: bool = True
+    """False if the replay stopped early (API error); the counts cover the trials that ran."""
+    error: str | None = None
+    """Why it stopped early, if it did."""
     finished_at: datetime = Field(default_factory=_utcnow)
     """When the replay finished (UTC)."""

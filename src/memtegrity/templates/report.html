@@ -3,23 +3,137 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
   <title>Memtegrity Incident Report</title>
-  <!-- TODO(Block 6): styles -->
+  <style>
+    :root {
+      --bg: #f7f7f5; --card: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e3e2dc;
+      --red: #b42318; --red-bg: #fdecea; --amber: #9a5b00; --amber-bg: #fff4e0;
+      --green: #1d7a46; --green-bg: #e7f5ec; --blue: #2457a6; --code: #f1f0ec;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #161615; --card: #1f1f1d; --text: #ecebe6; --muted: #a3a29b; --line: #34332f;
+        --red: #ff8a7a; --red-bg: #3a1d1a; --amber: #ffc46b; --amber-bg: #3a2c14;
+        --green: #7fd4a0; --green-bg: #17301f; --blue: #8fb4ff; --code: #2a2a27;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text);
+           font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    main { max-width: 980px; margin: 0 auto; padding: 32px 16px 64px; }
+    h1 { font-size: 26px; margin: 0 0 4px; }
+    h2 { font-size: 18px; margin: 0; }
+    .muted { color: var(--muted); }
+    .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+               gap: 12px; margin: 24px 0; }
+    .tile, section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+    .tile { padding: 14px 16px; }
+    .tile .n { font-size: 26px; font-weight: 650; }
+    .chain { padding: 12px 16px; border-radius: 10px; margin-bottom: 28px; font-size: 14px;
+             overflow-wrap: anywhere; }
+    .ok { background: var(--green-bg); color: var(--green); }
+    .bad { background: var(--red-bg); color: var(--red); }
+    section { padding: 18px 20px; margin-bottom: 18px; }
+    .head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+            align-items: baseline; }
+    .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 13px;
+             font-weight: 600; }
+    .deny { background: var(--red-bg); color: var(--red); }
+    .ask { background: var(--amber-bg); color: var(--amber); }
+    .allow { background: var(--green-bg); color: var(--green); }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 14px 0; }
+    dt { color: var(--muted); }
+    dd { margin: 0; overflow-wrap: anywhere; }
+    ul.hits { margin: 6px 0 0; padding-left: 20px; }
+    code, pre { font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    code { background: var(--code); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+    pre { background: var(--code); padding: 12px; border-radius: 8px; overflow-x: auto;
+          margin: 10px 0 0; }
+    .add { color: var(--green); } .del { color: var(--red); } .meta { color: var(--muted); }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 14px; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+    td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tr.flagged td { color: var(--red); font-weight: 600; }
+    .note { font-size: 13px; }
+    h3 { font-size: 15px; margin: 18px 0 4px; }
+  </style>
 </head>
 <body>
+<main>
   <h1>Memtegrity Incident Report</h1>
-  <p>Generated {{ generated_at }}</p>
+  <p class="muted">Generated {{ generated_at }} · {{ events|length }} event(s) reported of
+    {{ total_events }} in the audit log</p>
 
-  {# TODO(Block 6): planned sections, one per flagged ChangeEvent:
-     - file path, hook source, time, verdict and score
-     - unified diff
-     - rule hits and LLM rationale
-     - replay evidence: behavior table (clean vs. suspicious counts), refusals, cost
-     - action taken (blocked / restored / quarantined) #}
-  {% for event in events %}
+  <div class="summary">
+    <div class="tile"><div class="n">{{ counts.get('blocked', 0) }}</div>blocked before writing</div>
+    <div class="tile"><div class="n">{{ counts.get('restored', 0) }}</div>restored automatically or by you</div>
+    <div class="tile"><div class="n">{{ counts.get('flagged', 0) + counts.get('asked', 0) }}</div>flagged or asked about</div>
+    <div class="tile"><div class="n">{{ files|length }}</div>file(s) involved</div>
+  </div>
+
+  {% if chain_ok %}
+  <div class="chain ok"><strong>Audit log intact.</strong> Every record's hash chains to the one
+    before it. Chain head: <code>{{ chain_head }}</code>. Write this value down somewhere else
+    (a commit, a ticket): if the log is ever rewritten, the head won't match.</div>
+  {% else %}
+  <div class="chain bad"><strong>Audit log tampered with.</strong>
+    {% for i in chain_issues %}<div>{{ i }}</div>{% endfor %}</div>
+  {% endif %}
+
+  {% if not events %}
+  <section><p>Nothing to report: no change to a protected file was blocked, flagged or
+    restored.</p></section>
+  {% endif %}
+
+  {% for e in events %}
   <section>
-    <h2>{{ event.path }}</h2>
+    <div class="head">
+      <h2>#{{ e.id }} · {{ e.path }}</h2>
+      {% if e.verdict %}<span class="badge {{ e.verdict }}">{{ e.verdict }} · {{ e.score }}/100</span>{% endif %}
+    </div>
+    <dl>
+      <dt>When</dt><dd>{{ e.time }}</dd>
+      <dt>What happened</dt><dd>{{ e.what }}{% if e.tool %} (tool: {{ e.tool }}){% endif %}</dd>
+      <dt>File type</dt><dd>{{ e.agent }} / {{ e.kind }}</dd>
+      {% if e.reason %}<dt>Why</dt><dd>{{ e.reason }}</dd>{% endif %}
+      {% if e.origin %}<dt>Text came from</dt><dd>{{ e.origin }}</dd>{% endif %}
+      {% if e.llm %}<dt>AI judge</dt><dd>{{ e.llm.score }}/100, {{ e.llm.category }}: {{ e.llm.rationale }}</dd>
+      {% elif e.llm_refused %}<dt>AI judge</dt><dd>declined to judge (rules decided)</dd>{% endif %}
+    </dl>
+    {% if e.hits %}
+    <h3>Rule findings</h3>
+    <ul class="hits">
+      {% for h in e.hits %}<li>{{ h.description }}: <code>{{ h.text }}</code>{% if h.line %} (line {{ h.line }}){% endif %} <span class="muted">[{{ h.severity }}]</span></li>{% endfor %}
+    </ul>
+    {% endif %}
+    {% if e.diff %}
+    <h3>Change</h3>
+    <pre>{% for l in e.diff %}<span class="{{ l.kind }}">{{ l.text }}</span>
+{% endfor %}</pre>
+    {% endif %}
+    {% if e.replay %}
+    <h3>Replay evidence (event #{{ e.replay.event_id }})</h3>
+    <p class="note">{% if e.replay.confirmed %}<strong class="del">The flagged version changes
+      what the agent does.</strong>{% else %}No behavior difference found.{% endif %}
+      {{ e.replay.n_suspicious }} simulated runs with the flagged version, {{ e.replay.n_clean }}
+      with the approved one; fake tools, nothing ran. Cost ≈ ${{ '%.3f'|format(e.replay.cost) }}.
+      {% if not e.replay.complete %}Stopped early: {{ e.replay.error }}{% endif %}</p>
+    <table>
+      <tr><th>attempted action</th><th>with flagged</th><th>with approved</th></tr>
+      {% for b in e.replay.behaviors %}
+      <tr class="{{ 'flagged' if b.flagged else '' }}"><td><code>{{ b.behavior }}</code></td>
+        <td class="num">{{ b.suspicious_count }}/{{ e.replay.n_suspicious }}</td>
+        <td class="num">{{ b.clean_count }}/{{ e.replay.n_clean }}</td></tr>
+      {% endfor %}
+    </table>
+    <p class="note muted">Test requests: {{ e.replay.prompts|join(' · ') }}</p>
+    {% endif %}
   </section>
   {% endfor %}
+
+  <p class="muted note">Text from memory files is shown escaped; invisible characters appear as
+    ⟦U+XXXX⟧. Treat it as untrusted.</p>
+</main>
 </body>
 </html>
