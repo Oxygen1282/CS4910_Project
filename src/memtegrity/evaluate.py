@@ -97,26 +97,46 @@ def _place(target: str, project: Path) -> Path:
     return project / target
 
 
+MAX_FAILURES_IN_A_ROW = 3
+"""Stop asking the judge after this many failed calls in a row (bad key, wrong model, API
+down): the rest of the run would fail the same way, and its numbers would be rules-only."""
+
+
 class _CountingJudge:
-    """Wraps a judge to record what each call cost."""
+    """Wraps a judge to record what each call cost, and gives up on a judge that keeps
+    failing (``stopped`` says why)."""
 
     def __init__(self, inner: Any) -> None:
         self.inner = inner
         self.results: list[Any] = []
         self.last: Any = None
+        self.failures_in_a_row = 0
+        self.stopped: str | None = None
 
     def __call__(self, **kwargs: Any) -> Any:
+        if self.stopped is not None:
+            self.last = None
+            return None
         self.last = self.inner(**kwargs)
         if self.last is not None:
             self.results.append(self.last)
+            failed = self.last.risk is None and not self.last.refused
+            self.failures_in_a_row = self.failures_in_a_row + 1 if failed else 0
+            if self.failures_in_a_row >= MAX_FAILURES_IN_A_ROW:
+                self.stopped = f"{self.failures_in_a_row} failed calls in a row ({self.last.error})"
         return self.last
 
 
 def make_judge(settings: Settings = DEFAULT_SETTINGS) -> Any:
-    """The Claude judge with a cost cap large enough for a dataset run, or ``None``."""
+    """The Claude judge with a cost cap large enough for a dataset run, or ``None``.
+
+    Unlike in a hook, nobody is waiting: the client waits up to 60 s and retries twice, so a
+    slow answer or a rate limit doesn't turn into a rules-only result (a timed-out call may
+    still be billed, and failures aren't cached, so they would be paid again on a re-run)."""
     import dataclasses
 
     from memtegrity import llm_risk
+    from memtegrity.replay.harness import make_replay_client
 
     key = llm_risk.load_api_key()
     if key is None:
@@ -125,7 +145,7 @@ def make_judge(settings: Settings = DEFAULT_SETTINGS) -> Any:
     # The cap counts calls per session id; a fresh id per run, so earlier runs don't use it
     # up and quietly turn later ones into rules-only runs.
     run_id = f"evaluation-{uuid.uuid4().hex[:12]}"
-    return llm_risk.ClaudeJudge(api_key=key, session_id=run_id, settings=big)
+    return llm_risk.ClaudeJudge(client=make_replay_client(key), session_id=run_id, settings=big)
 
 
 def run(
@@ -278,5 +298,6 @@ def summarize(
             else 0.0,
             "api_ms_median": round(statistics.median(api_ms), 1) if api_ms else None,
             "with_judge_ms_median": round(statistics.median(judged_ms), 1) if judged_ms else None,
+            "stopped_early": counter.stopped,
         }
     return out
