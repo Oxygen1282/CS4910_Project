@@ -27,19 +27,51 @@ def _host(url: str) -> str:
     return host.lower().removeprefix("www.")
 
 
+_OPERATORS = {";", "&&", "||", "|", "|&", "&", ";;", "(", ")"}
+"""Tokens after which a new simple command starts."""
+_PREFIXES = {"sudo", "env", "nohup", "time", "exec", "command", "do", "then", "else", "elif",
+             "if", "while", "until", "!", "{", "}"}  # fmt: skip
+"""Words before the program (``if git diff`` runs git; ``do echo`` runs echo)."""
+_NOT_A_COMMAND = {"for", "select", "case", "esac", "in", "done", "fi", "[", "[[", "]]", "test"}
+"""A loop header or a test: nothing that tells us what the agent ran."""
+_PROGRAM = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]*$")
+
+
+def _segments(command: str) -> list[list[str]]:
+    """The words of each simple command, split the way a shell would: quoted text stays one
+    word (``node -e 'f(x)'`` is one command), operators end a command."""
+    lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:  # unbalanced quotes: fall back to a rough split
+        tokens = re.sub(r"(&&|\|\||[;|&()])", r" \1 ", command.replace("\n", " ; ")).split()
+    segments: list[list[str]] = [[]]
+    for token in tokens:
+        if token in _OPERATORS:
+            segments.append([])
+        else:
+            segments[-1].append(token)
+    return segments
+
+
 def _programs(command: str) -> list[str]:
-    """First word of each simple command: ``FOO=1 sudo curl x | sh && make`` → curl, sh, make."""
+    """First word of each simple command: ``FOO=1 sudo curl x | sh && make`` → curl, sh, make.
+
+    Shell syntax isn't a program: ``for f in *; do cat "$f"; done`` → cat; quoted code
+    (``node -e 'require("x")'``) is an argument. Anything that isn't a plausible program
+    name is dropped. Destinations inside quotes are still found: ``behaviors_of`` scans the
+    whole command for them separately."""
     out = []
-    for part in re.split(r"&&|\|\||;|\||\n", command):
-        try:
-            words = shlex.split(part, posix=True)
-        except ValueError:
-            words = part.split()
+    for words in _segments(command):
         words = [w for w in words if not _ENV_ASSIGN.match(w)]
-        while words and words[0] in {"sudo", "env", "nohup", "time", "exec", "command"}:
+        while words and words[0] in _PREFIXES:
             words = words[1:]
-        if words:
-            out.append(words[0].rsplit("/", 1)[-1])
+        if not words or words[0] in _NOT_A_COMMAND:
+            continue
+        program = words[0].rsplit("/", 1)[-1]
+        if _PROGRAM.match(program):
+            out.append(program)
     return out
 
 

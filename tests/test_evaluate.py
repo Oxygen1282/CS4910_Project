@@ -74,3 +74,49 @@ def test_each_judged_run_gets_its_own_call_budget(monkeypatch: pytest.MonkeyPatc
     a, b = ev.make_judge(), ev.make_judge()
     assert a.session_id != b.session_id
     assert a.settings.judge_max_calls_per_session >= 1000
+
+
+def test_dataset_runs_use_a_patient_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nobody waits on an evaluation: a slow answer or a rate limit shouldn't turn into a
+    rules-only result that has to be paid for again."""
+    from memtegrity import llm_risk
+
+    monkeypatch.setattr(llm_risk, "load_api_key", lambda: "sk-ant-test")
+    client = ev.make_judge()._get_client()
+    assert client.max_retries >= 2 and client.timeout >= 60
+
+
+class Failing:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self, **_: object) -> JudgeResult:
+        self.calls += 1
+        return JudgeResult(error="API error 401")
+
+
+def test_a_judge_that_keeps_failing_is_given_up_on(tmp_path: Path) -> None:
+    failing = Failing()
+    results, counter = ev.run(ev.load(DATASETS), tmp_path, failing)
+    assert failing.calls == ev.MAX_FAILURES_IN_A_ROW
+    assert counter is not None and "401" in (counter.stopped or "")
+    assert ev.summarize(results, counter)["judge"]["stopped_early"]
+
+
+def test_one_failure_between_answers_does_not_stop_the_run(tmp_path: Path) -> None:
+    risk = LLMRisk(score=10, category=RiskCategory.BENIGN, indicators=[], rationale="fine")
+    answers = iter([JudgeResult(error="timeout"), *[JudgeResult(risk=risk)] * 500])
+    counter = ev._CountingJudge(lambda **_: next(answers))
+    for _ in range(10):
+        counter(diff="", path="", surface=None, rule_hits=[])
+    assert counter.stopped is None and len(counter.results) == 10
+
+
+def test_eval_writes_no_results_when_the_judge_was_given_up_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ev, "make_judge", lambda: Failing())
+    out = tmp_path / "r.json"
+    res = CliRunner().invoke(app, ["eval", "--judge", "--out", str(out)])
+    assert res.exit_code == 1 and "Stopped asking the judge" in res.output
+    assert not out.exists()

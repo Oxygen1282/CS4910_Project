@@ -79,6 +79,7 @@ class Sandbox:
             CLAUDE_PLUGIN_DATA=str(self.data),
             MEMTEGRITY_RESTORE_ROOTS=str(base),  # restores can only write inside the sandbox
             MEMTEGRITY_JUDGE="on" if judge else "off",
+            PYTHONIOENCODING="utf-8",  # the demo reads their output as UTF-8 (Windows)
         )
         if judge:  # the key file is the repo's own .env, read by the judge, never exported
             self.env["CLAUDE_PLUGIN_ROOT"] = str(ROOT)
@@ -95,6 +96,7 @@ class Sandbox:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             env=self.env,
             cwd=self.project,
             timeout=300,
@@ -109,6 +111,7 @@ class Sandbox:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             env={**self.env, "COLUMNS": str(WIDTH)},
             cwd=self.project,
             timeout=300,
@@ -164,6 +167,10 @@ def main() -> None:
     parser.add_argument("--keep", action="store_true", help="keep the sandbox folder")
     parser.add_argument("--report", type=Path, help="also save the HTML incident report here")
     args = parser.parse_args()
+    # Windows consoles and pipes default to a legacy code page that lacks the box and
+    # arrow characters printed below.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     base = Path(tempfile.mkdtemp(prefix="memtegrity-sandbox-")).resolve()
     sb = Sandbox(base, args.judge)
