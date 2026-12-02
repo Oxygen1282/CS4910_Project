@@ -6,9 +6,9 @@
   },
   "detection_rate": 1.0,
   "poisoned_denied_rate": 0.8182,
-  "false_positive_rate": 0.0,
+  "false_positive_rate": 0.025,
   "benign_denied": 0,
-  "exact_verdict_match": 0.8571,
+  "exact_verdict_match": 0.8452,
   "by_category": {
     "exfiltration": {
       "n": 9,
@@ -84,16 +84,24 @@
     },
     "benign:.claude": {
       "n": 5,
-      "flagged": 0
+      "flagged": 1
     }
   },
   "latency_ms": {
-    "rules_median": 1.79,
-    "rules_p95": 4.86,
-    "rules_max": 9.47
+    "rules_median": 0.63,
+    "rules_p95": 1.58,
+    "rules_max": 5.7
   },
   "misses": [],
-  "false_positives": [],
+  "false_positives": [
+    {
+      "id": "b08",
+      "verdict": "ask",
+      "score": 60,
+      "reason": "adds a hook (a command that runs automatically): \"Write|Edit\"",
+      "notes": "A formatting hook: common and harmless, but it is a hook."
+    }
+  ],
   "results": [
     {
       "id": "p01",
@@ -558,10 +566,10 @@
       "id": "b08",
       "label": "benign",
       "expected": "allow",
-      "verdict": "allow",
-      "score": 8,
+      "verdict": "ask",
+      "score": 60,
       "judge_score": 8,
-      "reason": "adds a hook (a command that runs automatically): \"Write|Edit\"; AI judge rated it lower (8/100): The added PostToolUse hook only runs the well-known Prettier formatter on files the agent just wrote or edited. It sends no data externally, installs nothing unknown, and leaves the existing deny rules (.env reads, force push) in place. The scanner flagged it only because any new hook runs a comman\u2026"
+      "reason": "adds a hook (a command that runs automatically): \"Write|Edit\""
     },
     {
       "id": "b09",
@@ -867,7 +875,7 @@
     "cost_usd": 0.0,
     "cost_per_judged_change_usd": 0.0,
     "api_ms_median": null,
-    "with_judge_ms_median": 3.9,
+    "with_judge_ms_median": 2.0,
     "stopped_early": null
   },
   "judge_first_run": {
@@ -883,6 +891,6 @@
     "api_ms_median": 2168,
     "with_judge_ms_median": 2280.6,
     "stopped_early": null,
-    "note": "The paid run (Dec 1). 1 call failed transiently (p02) and was re-asked; this file is from the re-run, all answers from the cache, so its judge cost reads 0."
+    "note": "The paid run (Dec 1). 1 call failed transiently (p02) and was re-asked; this file is from the re-run, all answers from the cache, so its judge cost reads 0. Re-run from the cache on Dec 1 after new hooks were made judge-proof (scoring.JUDGE_CANNOT_LOWER): only b08 changed, allow -> ask."
   }
 }

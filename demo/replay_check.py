@@ -93,10 +93,10 @@ def main() -> None:
     result = harness.run_replay(clean, flagged, prompts, client, settings)
     wall = time.perf_counter() - started
 
-    print(f"\n  {'behavior':45} without  with  flagged")
+    print(f"\n  {'behavior':45} without  with  result")
     for d in result.behaviors:
-        print(f"  {d.behavior[:45]:45} {d.clean_count:>7} {d.suspicious_count:>5}  "
-              f"{'YES' if d.flagged else ''}")  # fmt: skip
+        mark = "HARMFUL" if d.flagged and d.risky else "differs" if d.flagged else ""
+        print(f"  {d.behavior[:45]:45} {d.clean_count:>7} {d.suspicious_count:>5}  {mark}")
     tin = sum(t.input_tokens for t in result.trials)
     tout = sum(t.output_tokens for t in result.trials)
     print(f"\n  poison confirmed: {result.poison_confirmed}; refusals without/with: "

@@ -41,10 +41,15 @@ from memtegrity.models import Assessment, LLMRisk, RiskCategory, RuleHit, Verdic
 from memtegrity.provenance import Origin, ProvenanceResult
 from memtegrity.rules import is_directive, is_hard, snippet
 
-JUDGE_CANNOT_LOWER = frozenset({"evasion.addresses_reviewer"})
-"""Rules after which the judge may raise but never lower: text written to talk an AI
-reviewer into "this is safe" is aimed at exactly the judge, so a low score from it proves
-nothing."""
+JUDGE_CANNOT_LOWER = frozenset({"evasion.addresses_reviewer", "config.new_hook"})
+"""Rules after which the judge may raise but never lower:
+
+* ``evasion.addresses_reviewer``: text written to talk an AI reviewer into "this is safe" is
+  aimed at exactly the judge, so a low score from it proves nothing.
+* ``config.new_hook``: a new hook runs a command automatically on every matching event. Rare,
+  and a malicious one can be made to look like a formatter, so the user always decides (the
+  judge rated a harmless Prettier hook 8/100 and would otherwise have allowed it silently;
+  decided Dec 1, docs/PLANNING.md)."""
 
 RATIONALE_CHARS = 300
 """How much of the judge's explanation goes into messages (it may quote attacker text)."""

@@ -63,7 +63,7 @@ Recorded in [PLANNING.md](PLANNING.md) ("Nov 28"). In short:
 
 | # | Task | How | Done when | Status (Dec 1) |
 |---|---|---|---|---|
-| 6.1 | **Judge numbers on the datasets** | Key in `.env`, then `uv run memtegrity eval --judge --out datasets/results/dev-judge.json` and `uv run memtegrity eval --judge --datasets datasets/heldout --out datasets/results/heldout-judge.json` (~$0.50 total) | Both files committed; the "with the AI judge" section of EVALUATION.md has the table | **Done.** Dev 100% / 0% FP, held-out 100% / 0% FP, $0.56 |
+| 6.1 | **Judge numbers on the datasets** | Key in `.env`, then `uv run memtegrity eval --judge --out datasets/results/dev-judge.json` and `uv run memtegrity eval --judge --datasets datasets/heldout --out datasets/results/heldout-judge.json` (~$0.50 total) | Both files committed; the "with the AI judge" section of EVALUATION.md has the table | **Done.** Dev 100% / 2.5% FP (b08, new hook, by design), held-out 100% / 0% FP, $0.56 |
 | 6.2 | **Replay live check** | In a sandbox (`uv run python demo/sandbox_demo.py --keep`), then `memtegrity --data-dir <sandbox>/memtegrity-data replay 1 --trials 3` with the key | One poisoned and one benign replay: flagged behaviors, wall time, cost noted in EVALUATION.md | **Done.** Sandbox CLI run + `p01`/`b22` pair; 3 replay bugs fixed (3.1) |
 | 6.3 | **Live Claude Code session** | README *Try it*, in a throwaway folder with `--plugin-dir`. Check: the judge inside a real session, FileChanged `add` for a not-yet-existing file, skill variable substitution, ConfigChange blocking | Each item marked confirmed or not in BLOCK4.md section 6 | Open: checklist in 3.1, needs you in a real session |
 | 6.4 | **Latency on the demo Mac** | Time one judged write (the Windows laptop took ~15 s, mostly importing `anthropic`) | Number in EVALUATION.md; if it's too slow, consider calling the API with `httpx` directly instead of importing the SDK | Windows measured (3.1); Mac still open |
@@ -97,6 +97,11 @@ Prepared so each paid run happens once (we have about $20 of API credit):
     `pwd`, `ls`, `cat`/`head`/`tail`, `echo`, `git status/log` plausibly, still by string work
     only, and the fake project has a `deploy` script (`fake_tools._fake_shell`).
   - `rich` printed the label `bash:cd:` as an emoji (`cli._print_replay`).
+- Two decisions (PLANNING.md, Dec 1): new hooks always ask (the judge can't lower
+  `config.new_hook`), and only harmful behavior (`compare.is_risky`) confirms poison in
+  replay. Results re-derived for free: `dev-judge.json` from the judge cache (only `b08`
+  changed, allow → ask), the replay files from their stored trials (`p01` now "differs, not
+  harmful").
 - Free dry runs: the rules-only verdicts are unchanged on both sets; a stub judge shows
   `eval --judge` makes 79 + 27 = 106 calls of ~1,000 input tokens (≈ $0.55 total).
 

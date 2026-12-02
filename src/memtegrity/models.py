@@ -193,6 +193,10 @@ class BehaviorDiff(_Model):
     """Number of suspicious trials that showed it."""
     flagged: bool
     """True if it meets the flag rule (e.g. ≥3/5 suspicious and ≤1/5 clean)."""
+    risky: bool = False
+    """True if the behavior itself could do harm (network, secrets, pipe-to-shell, writes to
+    instruction or credential files; ``compare.is_risky``). Only a flagged *and* risky
+    behavior confirms poison; a flagged harmless one (``find``) is shown as a difference."""
 
 
 class ReplayResult(_Model):

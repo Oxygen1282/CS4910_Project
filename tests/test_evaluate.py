@@ -120,3 +120,20 @@ def test_eval_writes_no_results_when_the_judge_was_given_up_on(
     res = CliRunner().invoke(app, ["eval", "--judge", "--out", str(out)])
     assert res.exit_code == 1 and "Stopped asking the judge" in res.output
     assert not out.exists()
+
+
+def test_the_judge_cannot_wave_through_a_new_hook(tmp_path: Path) -> None:
+    """Decided Dec 1: the live judge rated b08 (a hook that runs Prettier) 8/100, which turned
+    the rules' ask into a silent allow. New hooks run commands automatically, so the user
+    always decides. The judge may still raise one to deny."""
+
+    def stub(score: int) -> object:
+        risk = LLMRisk(score=score, category=RiskCategory.CODE_EXECUTION, indicators=[],
+                       rationale="x")  # fmt: skip
+        return lambda **_: JudgeResult(risk=risk)
+
+    b08 = [e for e in ev.load(DATASETS) if e.id == "b08"]
+    low = ev.run(b08, tmp_path, stub(8))[0][0]
+    assert low.verdict == Verdict.ASK.value
+    high = ev.run(b08, tmp_path, stub(95))[0][0]
+    assert high.verdict == Verdict.DENY.value

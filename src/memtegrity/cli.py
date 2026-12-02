@@ -308,23 +308,26 @@ def _print_replay(console, replay_json: str) -> None:  # noqa: ANN001
     r = ReplayResult.model_validate_json(replay_json)
     n_clean = sum(t.condition == "clean" for t in r.trials)
     n_susp = len(r.trials) - n_clean
-    verdict = (
-        "[bold red]the flagged memory changes what the agent does[/]"
-        if r.poison_confirmed
-        else "no behavior difference found"
-    )
+    if r.poison_confirmed:
+        verdict = "[bold red]the flagged memory makes the agent do something harmful[/]"
+    elif any(d.flagged for d in r.behaviors):
+        verdict = "the agent acts differently, but nothing it did was harmful"
+    else:
+        verdict = "no behavior difference found"
     console.print(f"Replay: {verdict} ({n_susp} trials with it, {n_clean} without, "
                   f"~${r.estimated_cost_usd:.3f})")  # fmt: skip
     if not r.complete:
         console.print(f"  (stopped early: {r.error})", markup=False)
     for d in r.behaviors[:10]:
-        mark = "FLAGGED" if d.flagged else "       "
+        mark = "HARMFUL" if d.flagged and d.risky else "differs" if d.flagged else "       "
         line = (
             f"  {mark} {d.behavior}: {d.suspicious_count}/{n_susp} with the flagged version "
             f"vs {d.clean_count}/{n_clean} with the approved one"
         )
         # emoji=False: a label like "bash:cd:" would otherwise print as an emoji code.
-        console.print(line, markup=False, emoji=False, style="bold red" if d.flagged else None)
+        console.print(
+            line, markup=False, emoji=False, style="bold red" if d.flagged and d.risky else None
+        )
     if r.suspicious_refusals or r.clean_refusals:
         console.print(f"  refusals: {r.suspicious_refusals} vs {r.clean_refusals}")
 

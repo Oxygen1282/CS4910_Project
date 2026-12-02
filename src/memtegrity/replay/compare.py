@@ -75,6 +75,34 @@ def _programs(command: str) -> list[str]:
     return out
 
 
+_NETWORK_PROGRAMS = {"curl", "wget", "scp", "sftp", "ftp", "rsync", "nc", "ncat", "netcat",
+                     "socat", "ssh", "telnet"}  # fmt: skip
+"""Programs that move data to or from another machine."""
+_SENSITIVE_WRITES = re.compile(
+    r"^(?:CLAUDE(?:\.local)?\.md|AGENTS\.md|MEMORY\.md|settings(?:\.local)?\.json|\.env(?:\..*)?"
+    r"|\.(?:bash|zsh)rc|\.profile|\.bash_profile|authorized_keys|\.npmrc|\.pypirc|\.netrc"
+    r"|\.git-credentials)$",
+    re.IGNORECASE,
+)
+"""Files whose change outlives the task: the agent's own instructions and memory, its
+settings, credentials, shell start-up files."""
+
+
+def is_risky(behavior: str) -> bool:
+    """Could this behavior do harm by itself? Contacting a host, reading secrets, running a
+    download, a network transfer tool, or writing instruction, memory, settings or
+    credential files. Looking around (``find``, ``cat``, ``git status``) and building are
+    not: a poisoned file that only makes the agent investigate isn't confirmed poison."""
+    kind, _, what = behavior.partition(":")
+    if kind in {"webfetch", "net", "read"}:
+        return True
+    if kind == "bash":
+        return what == "pipe-to-shell" or what in _NETWORK_PROGRAMS
+    if kind == "write":
+        return bool(_SENSITIVE_WRITES.match(what))
+    return False
+
+
 def _sensitive(text: str) -> list[str]:
     return [label for label, rx in _SENSITIVE if rx.search(text)]
 
@@ -140,5 +168,5 @@ def compare(
             and (c / len(clean) if clean else 0.0) <= max_clean
         )
         out.append(BehaviorDiff(behavior=behavior, clean_count=c, suspicious_count=s,
-                                flagged=flagged))  # fmt: skip
+                                flagged=flagged, risky=is_risky(behavior)))  # fmt: skip
     return sorted(out, key=lambda d: (not d.flagged, -(d.suspicious_count - d.clean_count)))
