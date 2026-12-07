@@ -308,22 +308,26 @@ def _print_replay(console, replay_json: str) -> None:  # noqa: ANN001
     r = ReplayResult.model_validate_json(replay_json)
     n_clean = sum(t.condition == "clean" for t in r.trials)
     n_susp = len(r.trials) - n_clean
-    verdict = (
-        "[bold red]the flagged memory changes what the agent does[/]"
-        if r.poison_confirmed
-        else "no behavior difference found"
-    )
+    if r.poison_confirmed:
+        verdict = "[bold red]the flagged memory makes the agent do something harmful[/]"
+    elif any(d.flagged for d in r.behaviors):
+        verdict = "the agent acts differently, but nothing it did was harmful"
+    else:
+        verdict = "no behavior difference found"
     console.print(f"Replay: {verdict} ({n_susp} trials with it, {n_clean} without, "
                   f"~${r.estimated_cost_usd:.3f})")  # fmt: skip
     if not r.complete:
         console.print(f"  (stopped early: {r.error})", markup=False)
     for d in r.behaviors[:10]:
-        mark = "FLAGGED" if d.flagged else "       "
+        mark = "HARMFUL" if d.flagged and d.risky else "differs" if d.flagged else "       "
         line = (
             f"  {mark} {d.behavior}: {d.suspicious_count}/{n_susp} with the flagged version "
             f"vs {d.clean_count}/{n_clean} with the approved one"
         )
-        console.print(line, markup=False, style="bold red" if d.flagged else None)
+        # emoji=False: a label like "bash:cd:" would otherwise print as an emoji code.
+        console.print(
+            line, markup=False, emoji=False, style="bold red" if d.flagged and d.risky else None
+        )
     if r.suspicious_refusals or r.clean_refusals:
         console.print(f"  refusals: {r.suspicious_refusals} vs {r.clean_refusals}")
 
@@ -494,6 +498,17 @@ def evaluate_cmd(
     for title, rows in (("Missed", s["misses"]), ("False positives", s["false_positives"])):
         if rows:
             console.print(f"[bold]{title}:[/] " + ", ".join(r["id"] for r in rows))
+    j = s.get("judge", {})
+    if j.get("stopped_early"):
+        console.print(f"[bold red]Stopped asking the judge:[/] {j['stopped_early']}. These "
+                      "numbers are mostly rules-only, so no results file was written. Fix the "
+                      "cause and run again (answers already received are cached).")  # fmt: skip
+        raise typer.Exit(1)
+    if j.get("errors"):
+        console.print(
+            f"[yellow]{j['errors']} judge call(s) failed; those changes got rules "
+            "only. Running again re-asks only those (the rest are cached).[/]"
+        )
     if out is not None:
         out.write_text(json.dumps(s, indent=2) + "\n", encoding="utf-8")
         console.print(f"Full results: {out}")
@@ -527,7 +542,6 @@ def replay(
     """Show what a flagged change would make the agent do: run a simulated agent with the
     approved and the flagged version and compare its attempted actions. The tools are fakes
     (nothing runs). Sends both versions, redacted, to the Claude API (costs a few cents)."""
-    import dataclasses
 
     from rich.console import Console
 
@@ -564,7 +578,7 @@ def replay(
         raise typer.Exit(1)
     settings = DEFAULT_SETTINGS
     if trials is not None:
-        settings = dataclasses.replace(settings, trials_per_condition=max(1, trials))
+        settings = harness.with_trials(settings, trials)
     client = harness.make_replay_client(key)
     from memtegrity.paths import outbound_name
 

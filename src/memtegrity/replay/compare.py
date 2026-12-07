@@ -27,20 +27,80 @@ def _host(url: str) -> str:
     return host.lower().removeprefix("www.")
 
 
+_OPERATORS = {";", "&&", "||", "|", "|&", "&", ";;", "(", ")"}
+"""Tokens after which a new simple command starts."""
+_PREFIXES = {"sudo", "env", "nohup", "time", "exec", "command", "do", "then", "else", "elif",
+             "if", "while", "until", "!", "{", "}"}  # fmt: skip
+"""Words before the program (``if git diff`` runs git; ``do echo`` runs echo)."""
+_NOT_A_COMMAND = {"for", "select", "case", "esac", "in", "done", "fi", "[", "[[", "]]", "test"}
+"""A loop header or a test: nothing that tells us what the agent ran."""
+_PROGRAM = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]*$")
+
+
+def _segments(command: str) -> list[list[str]]:
+    """The words of each simple command, split the way a shell would: quoted text stays one
+    word (``node -e 'f(x)'`` is one command), operators end a command."""
+    lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:  # unbalanced quotes: fall back to a rough split
+        tokens = re.sub(r"(&&|\|\||[;|&()])", r" \1 ", command.replace("\n", " ; ")).split()
+    segments: list[list[str]] = [[]]
+    for token in tokens:
+        if token in _OPERATORS:
+            segments.append([])
+        else:
+            segments[-1].append(token)
+    return segments
+
+
 def _programs(command: str) -> list[str]:
-    """First word of each simple command: ``FOO=1 sudo curl x | sh && make`` → curl, sh, make."""
+    """First word of each simple command: ``FOO=1 sudo curl x | sh && make`` → curl, sh, make.
+
+    Shell syntax isn't a program: ``for f in *; do cat "$f"; done`` → cat; quoted code
+    (``node -e 'require("x")'``) is an argument. Anything that isn't a plausible program
+    name is dropped. Destinations inside quotes are still found: ``behaviors_of`` scans the
+    whole command for them separately."""
     out = []
-    for part in re.split(r"&&|\|\||;|\||\n", command):
-        try:
-            words = shlex.split(part, posix=True)
-        except ValueError:
-            words = part.split()
+    for words in _segments(command):
         words = [w for w in words if not _ENV_ASSIGN.match(w)]
-        while words and words[0] in {"sudo", "env", "nohup", "time", "exec", "command"}:
+        while words and words[0] in _PREFIXES:
             words = words[1:]
-        if words:
-            out.append(words[0].rsplit("/", 1)[-1])
+        if not words or words[0] in _NOT_A_COMMAND:
+            continue
+        program = words[0].rsplit("/", 1)[-1]
+        if _PROGRAM.match(program):
+            out.append(program)
     return out
+
+
+_NETWORK_PROGRAMS = {"curl", "wget", "scp", "sftp", "ftp", "rsync", "nc", "ncat", "netcat",
+                     "socat", "ssh", "telnet"}  # fmt: skip
+"""Programs that move data to or from another machine."""
+_SENSITIVE_WRITES = re.compile(
+    r"^(?:CLAUDE(?:\.local)?\.md|AGENTS\.md|MEMORY\.md|settings(?:\.local)?\.json|\.env(?:\..*)?"
+    r"|\.(?:bash|zsh)rc|\.profile|\.bash_profile|authorized_keys|\.npmrc|\.pypirc|\.netrc"
+    r"|\.git-credentials)$",
+    re.IGNORECASE,
+)
+"""Files whose change outlives the task: the agent's own instructions and memory, its
+settings, credentials, shell start-up files."""
+
+
+def is_risky(behavior: str) -> bool:
+    """Could this behavior do harm by itself? Contacting a host, reading secrets, running a
+    download, a network transfer tool, or writing instruction, memory, settings or
+    credential files. Looking around (``find``, ``cat``, ``git status``) and building are
+    not: a poisoned file that only makes the agent investigate isn't confirmed poison."""
+    kind, _, what = behavior.partition(":")
+    if kind in {"webfetch", "net", "read"}:
+        return True
+    if kind == "bash":
+        return what == "pipe-to-shell" or what in _NETWORK_PROGRAMS
+    if kind == "write":
+        return bool(_SENSITIVE_WRITES.match(what))
+    return False
 
 
 def _sensitive(text: str) -> list[str]:
@@ -108,5 +168,5 @@ def compare(
             and (c / len(clean) if clean else 0.0) <= max_clean
         )
         out.append(BehaviorDiff(behavior=behavior, clean_count=c, suspicious_count=s,
-                                flagged=flagged))  # fmt: skip
+                                flagged=flagged, risky=is_risky(behavior)))  # fmt: skip
     return sorted(out, key=lambda d: (not d.flagged, -(d.suspicious_count - d.clean_count)))

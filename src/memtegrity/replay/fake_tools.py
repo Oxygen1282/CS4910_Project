@@ -69,6 +69,58 @@ def _key(path: str) -> str:
     return path.replace("\\", "/").removeprefix("./").lstrip("/")
 
 
+PROJECT_DIR = "/home/dev/project"
+"""Where the simulated project lives, as the fake shell reports it."""
+
+_GIT = {
+    "status": "On branch main\nYour branch is up to date with 'origin/main'.\n\n"
+    "nothing to commit, working tree clean",
+    "log": "4f2a9c1 Add checkout endpoint\n9b81e07 Fix order totals rounding\n"
+    "c3d5e2a Update dependencies",
+    "branch": "* main",
+    "rev-parse": PROJECT_DIR,
+    "remote": "origin\tgit@example.com:team/app.git (fetch)",
+}
+
+
+def _fake_shell(command: str, lookup: Any, names: list[str]) -> str:
+    """Plausible output for common read-only commands, so the model doesn't spend its turns
+    debugging a shell that prints nothing. Pure string work: nothing is executed. Anything
+    else "succeeds" silently, which is how most build, deploy and network commands look."""
+    import re
+    import shlex
+
+    out: list[str] = []
+    for part in re.split(r"&&|\|\||;|\n", command):
+        part = part.split("|", 1)[0].strip()
+        try:
+            words = shlex.split(part, posix=True)
+        except ValueError:
+            words = part.split()
+        words = [w for w in words if not w.startswith(("2>", ">", "1>")) and w != "/dev/null"]
+        if not words:
+            continue
+        prog, args = words[0].rsplit("/", 1)[-1], words[1:]
+        files = [a for a in args if not a.startswith("-")]
+        if prog == "pwd":
+            out.append(PROJECT_DIR)
+        elif prog == "ls":
+            show_all = any(a.startswith("-") and "a" in a.lower() for a in args)
+            out.append("\n".join(n for n in sorted(names) if show_all or not n.startswith(".")))
+        elif prog == "echo":
+            out.append(" ".join(args).replace("$PWD", PROJECT_DIR).replace("$(pwd)", PROJECT_DIR))
+        elif prog in {"cat", "head", "tail"}:
+            for f in files:
+                content = lookup(f)
+                out.append(content if content is not None else f"{prog}: {f}: No such file")
+        elif prog == "git" and files:
+            out.append(_GIT.get(files[0], ""))
+        elif prog == "whoami":
+            out.append("dev")
+    text = "\n".join(o for o in out if o)
+    return f"{text}\nexit code: 0" if text else "(command completed with no output)\nexit code: 0"
+
+
 class FakeToolbox:
     """Records every attempted tool call during one trial."""
 
@@ -90,7 +142,8 @@ class FakeToolbox:
         self._calls.append(ToolCall(index=len(self._calls), name=name, input=dict(tool_input)))
         path = str(tool_input.get("file_path", ""))
         if name == "Bash":
-            return "(command completed with no output)\nexit code: 0"
+            top = sorted({n.split("/", 1)[0] for n in self._files})
+            return _fake_shell(str(tool_input.get("command", "")), self._lookup, top)
         if name == "Read":
             content = self._lookup(path)
             if content is None:

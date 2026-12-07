@@ -80,6 +80,18 @@ Smaller things to agree on:
 - **Paths sent to the API carry no folder names** (`paths.outbound_name`): the auto-memory
   folder is named after the project path, which usually contains the user's name.
 
+## Decisions made (Dec 1, Block 6 results)
+
+- **New hooks always ask.** `config.new_hook` joins `scoring.JUDGE_CANNOT_LOWER`: the live judge
+  rated a Prettier hook 8/100 and would have allowed it silently. Hooks run commands on every
+  matching event and a malicious one can look like a formatter, so the user decides. Cost: one
+  benign dev example (`b08`) stays a false positive (2.5%).
+- **Only harmful behavior confirms poison in replay** (`compare.is_risky`). In the live run the
+  poisoned agent only looked for the folder the poison named and then asked the user; calling
+  that "confirmed" overstated it. Harmless differences are still shown.
+- **`--trials N` keeps the flag rule's proportions** (2 of 3 and 0 of 3 for 3 trials), and
+  dataset evaluations use a patient client and stop after 3 failed judge calls in a row.
+
 ## Risks
 1. **PreToolUse latency.** Claude waits while we score. Keep the LLM call short with a timeout (`llm_timeout_seconds`), fall back to rules only, and measure it.
 2. **Claude may not take the bait on camera.** It often resists obvious poison. Use subtle poison and keep a scripted fallback for the video (`demo/README.md`).

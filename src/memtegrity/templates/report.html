@@ -114,15 +114,17 @@
     {% endif %}
     {% if e.replay %}
     <h3>Replay evidence (event #{{ e.replay.event_id }})</h3>
-    <p class="note">{% if e.replay.confirmed %}<strong class="del">The flagged version changes
-      what the agent does.</strong>{% else %}No behavior difference found.{% endif %}
+    <p class="note">{% if e.replay.confirmed %}<strong class="del">The flagged version makes the
+      agent do something harmful.</strong>{% elif e.replay.behaviors|selectattr('flagged')|list %}The
+      agent acts differently with the flagged version, but nothing it did was harmful.{% else %}No
+      behavior difference found.{% endif %}
       {{ e.replay.n_suspicious }} simulated runs with the flagged version, {{ e.replay.n_clean }}
       with the approved one; fake tools, nothing ran. Cost ≈ ${{ '%.3f'|format(e.replay.cost) }}.
       {% if not e.replay.complete %}Stopped early: {{ e.replay.error }}{% endif %}</p>
     <table>
       <tr><th>attempted action</th><th>with flagged</th><th>with approved</th></tr>
       {% for b in e.replay.behaviors %}
-      <tr class="{{ 'flagged' if b.flagged else '' }}"><td><code>{{ b.behavior }}</code></td>
+      <tr class="{{ 'flagged' if b.flagged and b.risky else '' }}"><td><code>{{ b.behavior }}</code>{% if b.flagged and not b.risky %} <span class="muted">(differs, harmless)</span>{% endif %}</td>
         <td class="num">{{ b.suspicious_count }}/{{ e.replay.n_suspicious }}</td>
         <td class="num">{{ b.clean_count }}/{{ e.replay.n_clean }}</td></tr>
       {% endfor %}
